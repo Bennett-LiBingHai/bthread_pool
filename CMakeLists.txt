@@ -17,6 +17,7 @@ set(SRC_FILES
     ${CMAKE_SOURCE_DIR}/src/event_count.cpp
     ${CMAKE_SOURCE_DIR}/src/worker_thread.cpp
     ${CMAKE_SOURCE_DIR}/src/thread_pool.cpp
+    ${CMAKE_SOURCE_DIR}/src/time_wheel.cpp
 )
 
 add_library(thread_pool STATIC ${SRC_FILES})
@@ -53,4 +54,9 @@ if(BUILD_TESTS)
     add_executable(test_event_count ${CMAKE_SOURCE_DIR}/test/event_count_test.cpp)
     target_link_libraries(test_event_count thread_pool GTest::GTest GTest::Main)
     add_test(NAME event_count COMMAND test_event_count)
+
+    # TimeWheel 测试
+    add_executable(test_time_wheel ${CMAKE_SOURCE_DIR}/test/time_wheel_test.cpp)
+    target_link_libraries(test_time_wheel thread_pool GTest::GTest GTest::Main)
+    add_test(NAME time_wheel COMMAND test_time_wheel)
 endif()

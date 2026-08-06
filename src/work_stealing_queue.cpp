@@ -15,39 +15,54 @@ WorkStealingQueue::~WorkStealingQueue() = default;
 // ========== owner 端（本地线程独占）==========
 
 bool WorkStealingQueue::push(Task task) noexcept {
+    //1.读取当前 tail_ 和 head_，检查缓冲区是否已满
     size_t t = tail_.load(std::memory_order_relaxed);
     // acquire 确保看到 thief 的最新 CAS（head_ 可能已前进）
     size_t h = head_.load(std::memory_order_acquire);
     if (t - h >= capacity_) {
         return false; // 满
     }
+    //2.将元素写入缓冲区 tail_ 对应的下标位置
     buffer_[t & mask_] = std::move(task);
+    //3.原子递增 tail_
     // release 确保 task 写入对 thief 的 acquire 可见
     tail_.store(t + 1, std::memory_order_release);
     return true;
 }
 
 std::optional<Task> WorkStealingQueue::pop() noexcept {
+    //快速判空
     size_t t = tail_.load(std::memory_order_relaxed);
     size_t h = head_.load(std::memory_order_acquire);
-    //这里窃取线程可能增加head_
     if (t == h) {
-        return std::nullopt; // 空
+        return std::nullopt;
     }
+    //1.原子递减 tail_，预先预留一个元素位置
     t = t - 1;
-    // release 声明占用该 slot，让 thief 的 acquire 能看到 tail 回退
+    // release：声明占用该 slot，thief 的 acquire 能看到 tail 回退
     tail_.store(t, std::memory_order_release);
 
-    // 再次 acquire 读取 head，确认 thief 没有在我们之前抢走这个 slot。
-    // thief 在 h >= t 时直接放弃（不偷最后一个元素），
-    // 因此 h == t 是安全的（只有 owner 能取最后一个元素）。
-    // 只有 h > t 时说明 thief 已 CAS 超过我们，需要回退。
-    if (h <= t) {
+    //2.读取当前 head_ 值，分三种情况处理
+    h = head_.load(std::memory_order_acquire);
+    //2.1.若 tail_ > head_：队列元素数量大于 1，直接返回 tail_ 位置的元素，无竞争
+    if (h < t) {
         return std::move(buffer_[t & mask_]);
     }
-    // h > t：thief 已抢走最后一个元素（或瞬时状态），回退不读 buffer
-    // 或者 thief 已经 CAS 超过我们（h > t，瞬时状态）。
-    // 无论如何，不读 buffer，直接回退
+    //2.2.若 tail_ == head_：队列仅剩最后一个元素，需与窃取线程竞争
+    if (h == t) {
+        Task task = std::move(buffer_[t & mask_]);
+        if (head_.compare_exchange_strong(h, h + 1,
+                std::memory_order_release, std::memory_order_relaxed)) {
+            // CAS 成功：owner 赢得了最后一个元素
+            tail_.store(h + 1, std::memory_order_release);
+            return task;
+        }
+        // CAS 失败：thief 抢先拿走了，回退 tail
+        tail_.store(h + 1, std::memory_order_release);
+        return std::nullopt;
+    }
+
+    //2.3.若 tail_ < head_：队列为空，恢复 tail_ 原值并返回空
     tail_.store(t + 1, std::memory_order_release);
     return std::nullopt;
 }
@@ -55,13 +70,15 @@ std::optional<Task> WorkStealingQueue::pop() noexcept {
 // ========== thief 端（窃取线程，CAS 竞争）==========
 
 std::optional<Task> WorkStealingQueue::steal() noexcept {
+    //1.读取当前 head_，tail_，若 head_ >= tail_：队列为空，返回空
     size_t h = head_.load(std::memory_order_acquire);
     size_t t = tail_.load(std::memory_order_acquire);
     if (h >= t) {
         return std::nullopt; // 空（或瞬时 head > tail，重试即可）
     }
+    //2.读取 head_ 位置对应的元素
     Task task = std::move(buffer_[h & mask_]);
-    // CAS：多个 thief 竞争同一个 slot，只有第一个成功
+    //3.用 CAS 尝试将 head_ 从旧值递增 1
     // release 确保 buffer 读取完成后再发布给 owner
     if (head_.compare_exchange_strong(h, h + 1,
             std::memory_order_release, std::memory_order_relaxed)) {

@@ -34,6 +34,9 @@ struct ThreadPoolConfig {
     /// 时间轮每槽毫秒数（M5 启用）
     size_t time_wheel_tick_ms = 100;
 
+    /// 扩容冷却时间，避免短时间内反复扩缩（M5）
+    std::chrono::milliseconds scale_cooldown = std::chrono::seconds(5);
+
     /// 非核心线程空闲超时（M5 弹性缩容用）
     std::chrono::milliseconds idle_timeout = std::chrono::seconds(30);
 };

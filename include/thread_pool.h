@@ -7,12 +7,14 @@
 #include "mpmc_queue.h"
 #include "work_stealing_queue.h"
 #include "worker_thread.h"
+#include "time_wheel.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
@@ -140,7 +142,8 @@ public:
         return future;
     }
 
-    /// 提交延迟任务（M2 阶段由工作线程检查 is_ready()，M5 接入 TimeWheel）。
+    /// 提交延迟任务（M5：通过 TimeWheel 调度，到期后自动入队全局队列）。
+    /// 不再使用 Task::exec_time_ + is_ready() 忙等方案。
     /// @tparam F    可调用对象类型
     /// @tparam Args 参数类型
     /// @param delay 延迟时长
@@ -177,23 +180,16 @@ public:
         };
 
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
-        auto exec_time = std::chrono::steady_clock::now() + delay;
-        Task task(id, std::move(callable), Priority::Normal, exec_time);
-
-        bool enqueued = global_queue_.enqueue(std::move(task));
-        if (!enqueued) {
-            total_rejected_.fetch_add(1, std::memory_order_relaxed);
-            throw std::runtime_error("Task queue is full");
-        }
+        Task task(id, std::move(callable), Priority::Normal);  // M5: 不携带 exec_time
 
         total_submitted_.fetch_add(1, std::memory_order_relaxed);
-        event_.notify_one();
+        time_wheel_.add_task(delay, std::move(task));  // M5: 接入时间轮，到期后回调入队
         return future;
     }
 
     // ========== 生命周期管理 ==========
 
-    /// 优雅关闭：等待所有已提交任务完成后退出。
+    /// 优雅关闭：先停时间轮和监控线程，再等待所有已提交任务完成。
     void shutdown();
 
     /// 立即关闭：丢弃未执行任务，强制停止所有工作线程。
@@ -218,17 +214,32 @@ public:
     std::optional<size_t> current_worker_index() const;
 
 private:
-    /// 创建工作线程
+    /// 创建核心工作线程
     void create_workers();
+
+    // ---- M5: 弹性扩缩 ----
+    void start_monitor();       // 启动监控线程
+    void monitor_loop();        // 监控线程主循环：周期性检查负载和空闲
+    void try_scale_up();        // 尝试扩容（全局队列利用率高时）
+    void try_scale_down();      // 尝试缩容（非核心线程空闲超时时）
+    void add_worker();          // 创建并启动一个新工作线程
 
     ThreadPoolConfig config_;
     MPMCQueue global_queue_;
 
-    std::vector<std::unique_ptr<WorkerThread>> workers_;
-    std::vector<WorkerThread*> worker_ptrs_;   // 裸指针列表，供窃取查找
+    std::vector<std::unique_ptr<WorkerThread>> workers_;    // 工作线程列表（持有所有权）
+    std::vector<WorkerThread*> worker_ptrs_;                 // 裸指针列表，供窃取查找
+
+    // ---- M5: 时间轮 ----
+    TimeWheel time_wheel_;  // 延迟任务调度器（到期回调将任务推入 global_queue_ + notify）
 
     // ---- 状态 ----
     std::atomic<bool> running_{false};
+
+    // ---- M5: 弹性扩缩 ----
+    std::thread monitor_thread_;                  // 监控线程
+    mutable std::mutex workers_mtx_;              // 保护 workers_/worker_ptrs_ 并发追加与遍历
+    std::chrono::steady_clock::time_point last_scale_time_{};  // 上次扩缩时间（冷却用）
 
     // ---- 统计计数器 ----
     std::atomic<uint64_t> total_submitted_{0};
