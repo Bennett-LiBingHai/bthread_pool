@@ -1,6 +1,7 @@
 #pragma once
 
 #include "event_count.h"
+#include "oneshot_promise.h"
 #include "task.h"
 #include "thread_pool_config.h"
 #include "thread_pool_stats.h"
@@ -12,7 +13,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <future>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -20,14 +20,34 @@
 #include <type_traits>
 #include <vector>
 
-/// 线程池主类，负责任务提交、线程管理、统计收集。
+/// 线程池主类。
+///
+/// 核心特性：
+///   - 三级优先级调度（High / Normal / Low）带防饥饿机制
+///   - Chase-Lev 工作窃取（SPSC 本地队列 + MPMC 全局队列）
+///   - 弹性扩缩容（根据全局队列利用率自动增减 worker）
+///   - 时间轮延迟调度（submit_delayed）
+///   - OneshotPromise（1 次堆分配，futex 同步）替代 std::promise
+///   - 批量提交（submit_batch，fire-and-forget）
+///   - SBO 类型擦除 Task（48 字节缓冲，lambda 常在栈上）
+///   - EventCount 唤醒（futex 实现，空闲时无内核切换）
 ///
 /// 使用示例：
 /// @code
 ///   ThreadPoolConfig cfg;
+///   cfg.core_threads = 4;
 ///   ThreadPool pool(cfg);
+///
+///   // 普通任务，返回 OneshotFuture
 ///   auto fut = pool.submit([](int x) { return x * 2; }, 21);
 ///   int result = fut.get();  // 42
+///
+///   // 优先级任务 + 批量提交
+///   pool.submit_with_priority(Priority::High, []{ ... });
+///   pool.submit_batch(tasks.begin(), tasks.end());
+///
+///   // 延迟任务
+///   pool.submit_delayed(std::chrono::seconds(1), []{ ... });
 /// @endcode
 class ThreadPool {
 public:
@@ -44,16 +64,16 @@ public:
 
     // ========== 任务提交接口（模板，header-only）==========
 
-    /// 提交一个普通任务，返回 std::future 用于获取结果。
+    /// 提交一个普通任务，返回 OneshotFuture 用于获取结果。
     /// @tparam F    可调用对象类型
     /// @tparam Args 参数类型
     /// @param func  可调用对象
     /// @param args  参数
-    /// @return std::future，调用方可阻塞等待结果
+    /// @return OneshotFuture，调用方可阻塞等待结果
     /// @throws std::runtime_error 如果线程池未运行或队列满
     template <typename F, typename... Args>
     [[nodiscard]] auto submit(F&& func, Args&&... args)
-        -> std::future<std::invoke_result_t<F, Args...>>
+        -> OneshotFuture<std::invoke_result_t<F, Args...>>
     {
         using R = std::invoke_result_t<F, Args...>;
 
@@ -61,58 +81,58 @@ public:
             throw std::runtime_error("ThreadPool is not running");
         }
 
-        auto promise = std::make_shared<std::promise<R>>();
-        auto future = promise->get_future();
+        // OneshotPromise: 1 次堆分配 + EventCount(futex)，替代 std::promise
+        OneshotPromise<R> promise;
+        auto future = promise.get_future();
 
-        auto callable = [promise,
+        auto callable = [promise = std::move(promise),
                          func = std::forward<F>(func),
                          ...args = std::forward<Args>(args)]() mutable {
             try {
                 if constexpr (std::is_void_v<R>) {
                     func(std::forward<Args>(args)...);
-                    promise->set_value();
+                    promise.set_value();
                 } else {
-                    promise->set_value(func(std::forward<Args>(args)...));
+                    promise.set_value(func(std::forward<Args>(args)...));
                 }
             } catch (...) {
-                promise->set_exception(std::current_exception());
+                promise.set_exception(std::current_exception());
             }
         };
 
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
         Task task(id, std::move(callable));
 
-        // M5: 直接入全局队列。不推入 worker 本地队列的原因是：
+        // 直接入全局队列。不推入 worker 本地队列的原因是：
         // WorkStealingQueue 为 Chase-Lev SPSC 队列，push 只能由 owner 单生产者调用。
-        // 外部线程与 worker 线程（distribute_batch）并发 push 会导致 tail_ 竞争，任务丢失。
-        // Worker 在 fetch_task() 中会批量从全局队列拉取并按优先级分发到本地队列。
-        // enqueue_global: 队列满时立即触发扩容并退避重试，防止弹性扩容来不及响应。
+        // 外部线程与 worker 线程（distribute_batch）并发 push 会导致 tail_ 竞争。
+        // Worker 在 fetch_task() 中批量从全局队列拉取并按优先级分发到本地队列。
         if (!enqueue_global(std::move(task))) {
-            total_rejected_.fetch_add(1, std::memory_order_relaxed);
+            total_rejected_++;
             throw std::runtime_error("Task queue is full");
         }
 
-        total_submitted_.fetch_add(1, std::memory_order_relaxed);
+        total_submitted_++;
         // 只在队列较空时唤醒 worker（刚入队后 size∈[1,notify_threshold]），
         // 队列已有积压时 worker 必然在忙，无需 syscall。
         // workers 用 100µs 定时等，极偶尔漏唤醒最多多等 100µs。
         if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
-            total_notifications_.fetch_add(1, std::memory_order_relaxed);
+            total_notifications_++;
             event_.notify_one();
         }
         return future;
     }
 
-    /// 提交带优先级的任务（M2 阶段优先级标记生效，M5 实现三级队列调度）。
+    /// 提交带优先级的任务，worker 按 High → Normal → Low 顺序调度。
     /// @tparam F    可调用对象类型
     /// @tparam Args 参数类型
     /// @param priority 任务优先级
     /// @param func  可调用对象
     /// @param args  参数
-    /// @return std::future
+    /// @return OneshotFuture
     template <typename F, typename... Args>
     [[nodiscard]] auto submit_with_priority(Priority priority, F&& func, Args&&... args)
-        -> std::future<std::invoke_result_t<F, Args...>>
+        -> OneshotFuture<std::invoke_result_t<F, Args...>>
     {
         using R = std::invoke_result_t<F, Args...>;
 
@@ -120,53 +140,52 @@ public:
             throw std::runtime_error("ThreadPool is not running");
         }
 
-        auto promise = std::make_shared<std::promise<R>>();
-        auto future = promise->get_future();
+        OneshotPromise<R> promise;
+        auto future = promise.get_future();
 
-        auto callable = [promise,
+        auto callable = [promise = std::move(promise),
                          func = std::forward<F>(func),
                          ...args = std::forward<Args>(args)]() mutable {
             try {
                 if constexpr (std::is_void_v<R>) {
                     func(std::forward<Args>(args)...);
-                    promise->set_value();
+                    promise.set_value();
                 } else {
-                    promise->set_value(func(std::forward<Args>(args)...));
+                    promise.set_value(func(std::forward<Args>(args)...));
                 }
             } catch (...) {
-                promise->set_exception(std::current_exception());
+                promise.set_exception(std::current_exception());
             }
         };
 
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
         Task task(id, std::move(callable), priority);
 
-        // M5: 直接入全局队列（原因同 submit()，避免 SPSC 多生产者竞争）
+        // 直接入全局队列（原因同 submit()，避免 SPSC 多生产者竞争）
         if (!enqueue_global(std::move(task))) {
-            total_rejected_.fetch_add(1, std::memory_order_relaxed);
+            total_rejected_++;
             throw std::runtime_error("Task queue is full");
         }
 
-        total_submitted_.fetch_add(1, std::memory_order_relaxed);
+        total_submitted_++;
         if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
-            total_notifications_.fetch_add(1, std::memory_order_relaxed);
+            total_notifications_++;
             event_.notify_one();
         }
         return future;
     }
 
-    /// 提交延迟任务（M5：通过 TimeWheel 调度，到期后自动入队全局队列）。
-    /// 不再使用 Task::exec_time_ + is_ready() 忙等方案。
+    /// 提交延迟任务，由 TimeWheel 到点后推入全局队列执行。
     /// @tparam F    可调用对象类型
     /// @tparam Args 参数类型
     /// @param delay 延迟时长
     /// @param func  可调用对象
     /// @param args  参数
-    /// @return std::future
+    /// @return OneshotFuture
     template <typename F, typename... Args>
     [[nodiscard]] auto submit_delayed(std::chrono::milliseconds delay,
                                       F&& func, Args&&... args)
-        -> std::future<std::invoke_result_t<F, Args...>>
+        -> OneshotFuture<std::invoke_result_t<F, Args...>>
     {
         using R = std::invoke_result_t<F, Args...>;
 
@@ -174,33 +193,33 @@ public:
             throw std::runtime_error("ThreadPool is not running");
         }
 
-        auto promise = std::make_shared<std::promise<R>>();
-        auto future = promise->get_future();
+        OneshotPromise<R> promise;
+        auto future = promise.get_future();
 
-        auto callable = [promise,
+        auto callable = [promise = std::move(promise),
                          func = std::forward<F>(func),
                          ...args = std::forward<Args>(args)]() mutable {
             try {
                 if constexpr (std::is_void_v<R>) {
                     func(std::forward<Args>(args)...);
-                    promise->set_value();
+                    promise.set_value();
                 } else {
-                    promise->set_value(func(std::forward<Args>(args)...));
+                    promise.set_value(func(std::forward<Args>(args)...));
                 }
             } catch (...) {
-                promise->set_exception(std::current_exception());
+                promise.set_exception(std::current_exception());
             }
         };
 
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
-        Task task(id, std::move(callable), Priority::Normal);  // M5: 不携带 exec_time
+        Task task(id, std::move(callable), Priority::Normal);
 
-        total_submitted_.fetch_add(1, std::memory_order_relaxed);
-        time_wheel_.add_task(delay, std::move(task));  // M5: 接入时间轮，到期后回调入队
+        total_submitted_++;
+        time_wheel_.add_task(delay, std::move(task));
         return future;
     }
 
-    // ========== 批量提交（M6：省略 promise/future，纯 fire-and-forget）==========
+    // ========== 批量提交（省略 promise/future，纯 fire-and-forget）==========
 
     /// 批量提交任务，不返回 future。
     /// 以迭代器区间 [first, last) 输入，所有任务共享一次 notify。
@@ -225,19 +244,19 @@ public:
 
             if (!global_queue_.enqueue(std::move(task))) {
                 if (!enqueue_global(std::move(task))) {
-                    total_rejected_.fetch_add(1, std::memory_order_relaxed);
-                    total_submitted_.fetch_add(count, std::memory_order_relaxed);
+                    total_rejected_++;
+                    total_submitted_ += count;
                     throw std::runtime_error("Task queue is full");
                 }
             }
             ++count;
         }
 
-        total_submitted_.fetch_add(count, std::memory_order_relaxed);
-        total_batch_submissions_.fetch_add(1, std::memory_order_relaxed);
+        total_submitted_ += count;
+        total_batch_submissions_++;
 
         if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
-            total_notifications_.fetch_add(1, std::memory_order_relaxed);
+            total_notifications_++;
             event_.notify_one();
         }
     }
@@ -272,14 +291,14 @@ private:
     /// 若队列满则立即触发扩容并带退避重试，超时后返回 false。
     bool enqueue_global(Task task);
 
-    // ---- M5: 弹性扩缩 ----
+    // ---- 弹性扩缩 ----
     void start_monitor();       // 启动监控线程
     void monitor_loop();        // 监控线程主循环：周期性检查负载和空闲
-    void try_scale_up();        // 尝试扩容（全局队列利用率高时）
+    void try_scale_up();        // 尝试扩容（全局队列利用率 ≥ 75% 时）
     void try_scale_down();      // 尝试缩容（非核心线程空闲超时时）
-    void add_worker();          // 创建并启动一个新工作线程
+    void add_worker();          // 创建或复用工作线程
 
-    // ---- M5: Worker 停止辅助 ----
+    // ---- Worker 停止辅助 ----
     void stop_all_workers(bool drain);    // 停止所有 worker：设标志 → notify_all → join
     void stop_one_worker(WorkerThread* worker, bool drain);  // 停止单个 worker
 
@@ -289,27 +308,29 @@ private:
     std::vector<std::unique_ptr<WorkerThread>> workers_;    // 工作线程列表（持有所有权）
     std::vector<WorkerThread*> worker_ptrs_;                 // 裸指针列表，供窃取查找
 
-    // ---- M5: 时间轮 ----
+    // ---- 时间轮 ----
     TimeWheel time_wheel_;  // 延迟任务调度器（到期回调将任务推入 global_queue_ + notify）
 
     // ---- 状态 ----
     std::atomic<bool> running_{false};
 
-    // ---- M5: 弹性扩缩 ----
+    // ---- 弹性扩缩 ----
     std::thread monitor_thread_;                  // 监控线程
     mutable std::mutex workers_mtx_;              // 保护 workers_/worker_ptrs_ 并发追加与遍历
     std::chrono::steady_clock::time_point last_scale_time_{};  // 上次扩缩时间（冷却用）
-    std::atomic<size_t> next_worker_for_submit_{0};  // round-robin 计数器，分发任务到 worker 本地队列
 
     // ---- 统计计数器 ----
-    std::atomic<uint64_t> total_submitted_{0};
-    std::atomic<uint64_t> total_completed_{0};
-    std::atomic<uint64_t> total_rejected_{0};
-    std::atomic<uint64_t> steal_success_count_{0};
-    std::atomic<uint64_t> steal_fail_count_{0};
+    // 统计计数器（非原子：只需近似值，避免 LOCK XADD 的 cache line 弹跳）
+    uint64_t total_submitted_{0};
+    uint64_t total_completed_{0};
+    uint64_t total_rejected_{0};
+    uint64_t steal_success_count_{0};
+    uint64_t steal_fail_count_{0};
+    uint64_t total_batch_submissions_{0};
+    uint64_t total_notifications_{0};
+
+    // next_task_id_ 必须保持原子：生成全局唯一 task id
     std::atomic<uint64_t> next_task_id_{0};
-    std::atomic<uint64_t> total_batch_submissions_{0};
-    std::atomic<uint64_t> total_notifications_{0};
 
     // ---- 同步原语 ----
     EventCount event_;

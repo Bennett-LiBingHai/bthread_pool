@@ -5,17 +5,17 @@
 #include <new>
 #include <type_traits>
 
-/// 任务类 — M6: SBO 类型擦除替代 std::function
+/// 任务类 — SBO 类型擦除替代 std::function
 ///
 /// 48 字节 SBO buffer 覆盖绝大多数 lambda：
 ///   - 捕获 2 个指针 + 1 个 int 的 lambda 约 40 字节 → SBO 命中，零堆分配
 ///   - 超 SBO 的调用对象走堆分配
 ///
-/// is_sbo_ 标志（而非 ptr_==buffer_ 指针比较）决定析构时是否释放内存。
-/// 移动后 source 的 is_sbo_ 保持原值不变（SBO 的 Model 仍在 source.buffer_ 中），
-/// dest 的 is_sbo_ 取决于数据来源。
+/// is_sbo_ 标志（而非 ptr_==buffer_ 指针比较）决定析构时是否释放内存：
+///   移动后 source 的 is_sbo_ 保持原值不变（SBO 的 Model 仍在 source.buffer_ 中），
+///   若用指针比较则会被误判为堆分配并在销毁悬空 buffer 时 UB。
 ///
-/// M5 起延迟调度由 TimeWheel 负责，execute_time_ / is_ready() 已移除。
+/// 延迟调度由 TimeWheel 负责，Task 不携带 execute_time。
 class Task {
     /// SBO 缓冲区大小，覆盖常见 lambda（2 指针 + 1-2 小值 ≈ 32-48 字节）
     static constexpr size_t SBO_SIZE = 48;

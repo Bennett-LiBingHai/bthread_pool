@@ -33,9 +33,9 @@ public:
                  const ThreadPoolConfig& config,
                  MPMCQueue* global_queue,
                  std::vector<WorkerThread*>* peers,
-                 std::atomic<uint64_t>* completed_counter,
-                 std::atomic<uint64_t>* steal_success,
-                 std::atomic<uint64_t>* steal_fail,
+                 uint64_t* completed_counter,
+                 uint64_t* steal_success,
+                 uint64_t* steal_fail,
                  EventCount* event);
 
     ~WorkerThread();
@@ -86,10 +86,10 @@ public:
     /// 获取当前线程id
     std::thread::id get_thread_id() const;
 
-    /// 查询工作线程是否在运行（M5 弹性缩容用）
+    /// 查询工作线程是否在运行（弹性缩容用）
     bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
 
-    /// 设置 drain_on_exit 标志（M5：供 ThreadPool::shutdown 在设 running_=false 前调用）
+    /// 设置 drain_on_exit 标志（ThreadPool::shutdown 在设 running_=false 前调用）
     void set_drain_on_exit() { drain_on_exit_.store(true, std::memory_order_release); }
 
     /// 获取当前线程对应的 WorkerThread 指针（通过 thread_local 实现 O(1) 无锁查找）
@@ -149,14 +149,14 @@ private:
 
     std::thread thread_;              // 底层 std::thread 对象
     std::atomic<bool> running_{false}; // 运行标志
-    std::atomic<bool> drain_on_exit_{false}; // 退出时是否 drain 本地队列（M5 优雅停止用）
+    std::atomic<bool> drain_on_exit_{false}; // 退出时是否 drain 本地队列中的剩余任务
 
     // ---- 非拥有指针（生命周期由 ThreadPool 保证）----
     MPMCQueue* global_queue_;               // 全局 MPMC 队列指针
     std::vector<WorkerThread*>* peers_;     // 所有工作线程裸指针列表（用于窃取）
-    std::atomic<uint64_t>* completed_counter_; // 已完成任务计数
-    std::atomic<uint64_t>* steal_success_;     // 窃取成功计数
-    std::atomic<uint64_t>* steal_fail_;        // 窃取失败计数
+    uint64_t* completed_counter_; // 已完成任务计数（非原子，统计用）
+    uint64_t* steal_success_;     // 窃取成功计数（非原子，统计用）
+    uint64_t* steal_fail_;        // 窃取失败计数（非原子，统计用）
     EventCount* event_;                        // 事件计数器（等待/唤醒）
 
     // ---- 空闲检测 ----

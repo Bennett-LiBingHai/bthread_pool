@@ -27,8 +27,7 @@ static void validate_config(const ThreadPoolConfig& cfg) {
         throw std::invalid_argument("steal_max_peers must be > 0");
 }
 
-/// 使用配置构造线程池，自动创建工作线程并启动。
-/// M5: 额外初始化 TimeWheel 和弹性监控线程。
+/// 使用配置构造线程池，自动创建工作线程、TimeWheel、弹性监控线程并启动。
 ThreadPool::ThreadPool(const ThreadPoolConfig& config)
     : config_{config}
     , global_queue_{config.queue_capacity}
@@ -43,8 +42,8 @@ ThreadPool::ThreadPool(const ThreadPoolConfig& config)
     create_workers();
     last_scale_time_ = std::chrono::steady_clock::now();
     running_ = true;
-    time_wheel_.start();      // M5: 启动时间轮 tick 线程
-    start_monitor();           // M5: 启动弹性监控线程
+    time_wheel_.start();       // 启动时间轮 tick 线程
+    start_monitor();           // 启动弹性扩缩容监控线程
     for (auto& worker : workers_) {
         worker->start();
     }
@@ -59,7 +58,7 @@ ThreadPool::~ThreadPool() {
 /// 创建核心工作线程，预分配 max_threads 容量防止后续扩容时 vector 重分配
 /// （重分配会导致 worker_ptrs_ 裸指针失效）。
 void ThreadPool::create_workers() {
-    workers_.reserve(config_.max_threads);  // M5: 预分配，保证裸指针稳定
+    workers_.reserve(config_.max_threads);  // 预分配，保证扩容时 worker_ptrs_ 裸指针稳定
     worker_ptrs_.reserve(config_.max_threads);
 
     for (size_t i = 1; i <= config_.core_threads; ++i) {
@@ -73,7 +72,7 @@ void ThreadPool::create_workers() {
 
 /// 优雅关闭：先停时间轮和监控线程，再等待工作线程完成。
 void ThreadPool::shutdown() {
-    time_wheel_.stop();          // M5: 停止接收新延迟任务
+    time_wheel_.stop();          // 停止接收新延迟任务
     running_.store(false, std::memory_order_release); // 拒绝新提交
     stop_all_workers(true);      // drain → notify_all → join
     if (monitor_thread_.joinable()) {
@@ -83,7 +82,7 @@ void ThreadPool::shutdown() {
 
 /// 立即关闭：不 drain，强制停止所有工作线程。
 void ThreadPool::shutdown_now() {
-    time_wheel_.stop_now();    // M5: 立即停止时间轮，丢弃未到期任务
+    time_wheel_.stop_now();    // 立即停止时间轮，丢弃未到期延迟任务
     running_.store(false, std::memory_order_release);
     stop_all_workers(false);   // 不 drain → notify_all → join
     if (monitor_thread_.joinable()) {
@@ -105,21 +104,21 @@ ThreadPoolStats ThreadPool::get_stats() const {
         if (w->is_running()) ++active;
     }
     return ThreadPoolStats{
-        total_submitted_.load(std::memory_order_acquire),
-        total_completed_.load(std::memory_order_acquire),
-        total_rejected_.load(std::memory_order_acquire),
-        steal_success_count_.load(std::memory_order_acquire),
-        steal_fail_count_.load(std::memory_order_acquire),
+        total_submitted_,
+        total_completed_,
+        total_rejected_,
+        steal_success_count_,
+        steal_fail_count_,
         global_queue_.size(),
         active,              // active_workers: 正在运行的
         workers_.size(),     // total_workers: 所有已创建的（含已停止）
-        total_batch_submissions_.load(std::memory_order_acquire),
-        total_notifications_.load(std::memory_order_acquire),
+        total_batch_submissions_,
+        total_notifications_,
     };
 }
 
 /// 将任务推入当前工作线程的本地队列；若不在工作线程上下文中则入全局队列。
-/// M6: 通过 thread_local WorkerThread 指针实现 O(1) 无锁查找，不再持 workers_mtx_。
+/// 通过 thread_local WorkerThread 指针实现 O(1) 无锁查找，无需锁 workers_mtx_。
 void ThreadPool::enqueue_task(Task task) {
     auto* worker = WorkerThread::current_worker();
     if (worker && worker->is_running() && worker->push_task(task)) {
@@ -152,7 +151,7 @@ bool ThreadPool::enqueue_global(Task task) {
 }
 
 // ================================================================
-// M5: 弹性扩缩容
+// 弹性扩缩容
 // ================================================================
 
 /// 启动监控线程
@@ -233,7 +232,7 @@ void ThreadPool::try_scale_down() {
 }
 
 // ================================================================
-// M5: Worker 停止辅助函数
+// Worker 停止辅助函数
 // ================================================================
 
 /// 停止所有工作线程。

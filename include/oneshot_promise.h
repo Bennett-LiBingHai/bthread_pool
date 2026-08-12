@@ -10,11 +10,21 @@
 #include <utility>
 
 // ============================================================
-// SharedState<R> — 共享状态，one-shot 的 value/exception + EventCount
+// OneshotPromise — 自定义 std::promise / std::future 替代
 //
-// 放入 make_shared 内部，一次分配覆盖控制块 + 状态体。
-// std::promise 需 2 次堆分配（promise 本身 + 内部 shared state），
-// 本实现仅 1 次。
+// 设计目标：
+//   1. 1 次堆分配（std::promise 需 2 次：promise 对象 + 内部 shared state）
+//   2. EventCount (futex) 替代 mutex + condition_variable，无锁完成
+//   3. set_value() 单线程（worker 独占 promise），无需同步
+//
+// SharedState::wait() 快速路径：
+//   大部分场景 future.get() 在任务完成后才调用，先检查 ready_
+//   直接返回，避免 prepare_wait() 访问 EventCount 的冷 cache line。
+//   仅未就绪时才走完整的 prepare_wait → wait 路径。
+//
+// void 全特化：
+//   SharedState<void> 省略 value_storage_，OneshotFuture<void>::get()
+//   返回 void（C++ 模板语法要求全特化，否则 "void result = ..." 不合法）。
 // ============================================================
 
 template <typename R>
@@ -59,6 +69,8 @@ struct SharedState {
     // ---- consumer（future.get() 调用）----
 
     void wait() {
+        // 快速路径：已就绪则直接返回，避免 prepare_wait() 访问 event_ 的冷 cache line
+        if (ready_.load(std::memory_order_acquire)) return;
         uint32_t gen = event_.prepare_wait();
         if (!ready_.load(std::memory_order_acquire))
             event_.wait(gen);
@@ -101,6 +113,8 @@ struct SharedState<void> {
     }
 
     void wait() {
+        // 快速路径：已就绪则直接返回，避免 prepare_wait() 访问 event_ 的冷 cache line
+        if (ready_.load(std::memory_order_acquire)) return;
         uint32_t gen = event_.prepare_wait();
         if (!ready_.load(std::memory_order_acquire))
             event_.wait(gen);
@@ -155,7 +169,9 @@ private:
     std::shared_ptr<SharedState<R>> state_;
 };
 
-// ---- void specialization（get() 返回 void）-------------------------------
+// ---- void specialization（get() 返回 void）---------------------------------
+// C++ 模板对 R=void 不会跳过语法检查：R result = ... 展开为 void result = ...
+// 不合法，return result 在 void 函数中也不合法。因此必须全特化，不能靠 if constexpr。
 
 template <>
 class OneshotFuture<void> {

@@ -9,9 +9,9 @@ WorkerThread::WorkerThread(size_t worker_id,
     const ThreadPoolConfig& config,
     MPMCQueue* global_queue,
     std::vector<WorkerThread*>* peers,
-    std::atomic<uint64_t>* completed_counter,
-    std::atomic<uint64_t>* steal_success,
-    std::atomic<uint64_t>* steal_fail,
+    uint64_t* completed_counter,
+    uint64_t* steal_success,
+    uint64_t* steal_fail,
     EventCount* event)
     :worker_id_{worker_id},config_{config},
     global_queue_{global_queue},peers_{peers},completed_counter_{completed_counter},
@@ -80,7 +80,7 @@ void WorkerThread::run_loop(){
         if(task.has_value()){
             is_executing_.store(true,std::memory_order_release);
             (*task)();
-            completed_counter_->fetch_add(1,std::memory_order_release);
+            (*completed_counter_)++;
             last_active_.store(
                 std::chrono::steady_clock::now().time_since_epoch().count(),
                 std::memory_order_release);
@@ -90,7 +90,7 @@ void WorkerThread::run_loop(){
         }
     }
 
-    // M5: 优雅停止时 drain 本地队列 + 全局队列中的剩余任务
+    // 优雅停止：drain 本地队列 + 全局队列中的剩余任务
     if(drain_on_exit_.load(std::memory_order_acquire)){
         while(true){
             auto task=pop_any_local();
@@ -99,7 +99,7 @@ void WorkerThread::run_loop(){
             }
             if(!task.has_value()) break;
             (*task)();
-            completed_counter_->fetch_add(1,std::memory_order_release);
+            (*completed_counter_)++;
         }
     }
 
@@ -220,13 +220,13 @@ std::optional<Task> WorkerThread::steal_by_priority(){
                 case 2: t = peer->try_steal_low(); break;
             }
             if (t.has_value()) {
-                steal_success_->fetch_add(1, std::memory_order_release);
+                (*steal_success_)++;
                 return t;
             }
         }
     }
 
-    steal_fail_->fetch_add(1, std::memory_order_release);
+    (*steal_fail_)++;
     return std::nullopt;
 }
 
@@ -317,7 +317,7 @@ bool WorkerThread::has_work() const{
         ||!low_queue_.empty();
 }
 
-// ========== 等待（与 M4 相同，使用 EventCount）==========
+// ========== 等待（EventCount 实现，无 mutex+condvar）==========
 
 /// 等待任务（EventCount 版本，无 mutex）
 void WorkerThread::wait_for_work(){

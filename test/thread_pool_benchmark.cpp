@@ -111,7 +111,7 @@ void bench_throughput_empty(size_t num_workers, size_t num_tasks) {
     ThreadPool pool(config);
 
     std::atomic<size_t> counter{0};
-    std::vector<std::future<void>> futures;
+    std::vector<OneshotFuture<void>> futures;
     futures.reserve(num_tasks);
 
     auto t0 = steady_clock::now();
@@ -456,7 +456,7 @@ void bench_data_size(size_t num_workers, size_t num_tasks, size_t data_size) {
 
     // 每个任务携带 data_size 字节的 vector
     std::atomic<size_t> sum{0};
-    std::vector<std::future<void>> futures;
+    std::vector<OneshotFuture<void>> futures;
     futures.reserve(num_tasks);
 
     auto t0 = steady_clock::now();

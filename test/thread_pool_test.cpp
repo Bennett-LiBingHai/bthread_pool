@@ -37,7 +37,7 @@ TEST(ThreadPoolTest, SubmitMultipleTasks) {
 
     constexpr int N = 100;
     std::atomic<int> counter{0};
-    std::vector<std::future<void>> futures;
+    std::vector<OneshotFuture<void>> futures;
 
     for (int i = 0; i < N; ++i) {
         futures.push_back(pool.submit([&counter] {
