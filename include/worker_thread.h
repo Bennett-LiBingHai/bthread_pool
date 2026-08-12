@@ -58,9 +58,13 @@ public:
     /// 请求停止（仅设置标志，不 join 不 drain，供弹性缩容用）
     void request_stop();
 
+    /// 裸 join（不设置任何标志，假设调用方已设好 drain_on_exit_ 和 running_）
+    void join();
+
     /// 将任务推入对应优先级的本地队列（供子任务优化使用）
+    /// 满时返回 false 且不消费 task，调用方可回退到全局队列
     /// @return 入队成功返回 true，队列满返回 false
-    bool push_task(Task task);
+    bool push_task(Task& task);
 
     /// 从本地队列窃取任务（供其他工作线程调用）
     /// 按高→普通→低优先级尝试
@@ -84,6 +88,13 @@ public:
 
     /// 查询工作线程是否在运行（M5 弹性缩容用）
     bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
+
+    /// 设置 drain_on_exit 标志（M5：供 ThreadPool::shutdown 在设 running_=false 前调用）
+    void set_drain_on_exit() { drain_on_exit_.store(true, std::memory_order_release); }
+
+    /// 获取当前线程对应的 WorkerThread 指针（通过 thread_local 实现 O(1) 无锁查找）
+    /// @return 若当前线程是工作线程则返回其指针，否则返回 nullptr
+    static WorkerThread* current_worker() { return tls_current_worker_; }
 
 private:
     /// 主循环：取任务 → 执行 → 重复
@@ -130,8 +141,11 @@ private:
     WorkStealingQueue low_queue_;     // 低优先级本地队列
 
     // ---- 防饥饿 ----
-    uint32_t starvation_counter_{0};                    // 高优任务执行计数
-    static constexpr uint32_t STARVATION_INTERVAL = 10; // 每 N 次高优后强制检查低优
+    // 两个独立计数器：普通被高优饿死，低优被高优+普通共同饿死
+    uint32_t starvation_counter_{0};                     // 高优执行计数→保护普通
+    uint32_t low_starvation_counter_{0};                 // 高优+普通执行计数→保护低优
+    static constexpr uint32_t STARVATION_INTERVAL = 10;      // 每 N 次高优后强制检查普通
+    static constexpr uint32_t LOW_STARVATION_INTERVAL = 15;  // 每 M 次高优/普通后强制检查低优
 
     std::thread thread_;              // 底层 std::thread 对象
     std::atomic<bool> running_{false}; // 运行标志
@@ -151,4 +165,6 @@ private:
     std::atomic<bool> is_executing_{false}; // 是否正在执行任务
 
     size_t steal_round_;  // 窃取轮转计数器（round-robin 起点）
+
+    static thread_local WorkerThread* tls_current_worker_;  // 当前线程对应的 worker（无锁查找）
 };

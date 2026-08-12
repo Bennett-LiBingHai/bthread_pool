@@ -7,11 +7,11 @@
 
 /// 线程池配置结构体
 struct ThreadPoolConfig {
-    /// 核心线程数（默认等于硬件并发数）
-    size_t core_threads = std::thread::hardware_concurrency();
+    /// 核心线程数（默认留一个核给主线程、时间轮和监控线程；配合其他项目使用时建议按需调小）
+    size_t core_threads = std::max(1u, std::thread::hardware_concurrency() - 1);
 
-    /// 最大线程数（弹性扩容上限，默认为核心线程数的 2 倍）
-    size_t max_threads = core_threads * 2;
+    /// 最大线程数（弹性扩容上限，默认为核心线程数，非IO密集任务无意义）
+    size_t max_threads = core_threads;
 
     /// 全局队列容量
     size_t queue_capacity = 1024;
@@ -19,8 +19,8 @@ struct ThreadPoolConfig {
     /// 每个工作线程本地队列容量
     size_t local_queue_capacity = 256;
 
-    /// 从全局队列批量拉取的任务数
-    size_t batch_size = 8;
+    /// 从全局队列批量拉取的任务数（运行时 clamp 为 ≤ local_queue_capacity/2）
+    size_t batch_size = 64;
 
     /// 是否启用工作窃取
     bool enable_work_stealing = true;
@@ -39,4 +39,10 @@ struct ThreadPoolConfig {
 
     /// 非核心线程空闲超时（M5 弹性缩容用）
     std::chrono::milliseconds idle_timeout = std::chrono::seconds(30);
+
+    /// 通知阈值：入队后全局队列大小 ≤ 此值时才 notify_one（减少无效 syscall）
+    size_t notify_threshold = 4;
+
+    /// 每次 work stealing 最多检查的 peer 数（减少全部遍历的 CAS 开销）
+    size_t steal_max_peers = 5;
 };

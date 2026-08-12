@@ -27,4 +27,10 @@ struct ThreadPoolStats {
 
     /// 当前工作线程总数（含空闲）
     uint64_t total_workers = 0;
+
+    /// submit_batch 调用次数
+    uint64_t total_batch_submissions = 0;
+
+    /// notify_one 实际调用次数
+    uint64_t total_notifications = 0;
 };

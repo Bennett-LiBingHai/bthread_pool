@@ -60,27 +60,6 @@ TEST(TaskTest, MoveAssign) {
 }
 
 // ============================================================
-// 延迟就绪检查
-// ============================================================
-
-TEST(TaskTest, IsReadyDefault) {
-    Task task(1, [] {});
-    EXPECT_TRUE(task.is_ready());
-}
-
-TEST(TaskTest, IsReadyFutureTime) {
-    auto future = std::chrono::steady_clock::now() + std::chrono::hours(24);
-    Task task(1, [] {}, Priority::Normal, future);
-    EXPECT_FALSE(task.is_ready());
-}
-
-TEST(TaskTest, IsReadyPastTime) {
-    auto past = std::chrono::steady_clock::now() - std::chrono::hours(1);
-    Task task(1, [] {}, Priority::Normal, past);
-    EXPECT_TRUE(task.is_ready());
-}
-
-// ============================================================
 // 异常安全
 // ============================================================
 

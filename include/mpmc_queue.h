@@ -27,8 +27,9 @@ public:
     MPMCQueue& operator=(MPMCQueue&&) = delete;
 
     /// 多生产者安全入队
+    /// 接受右值引用，入队失败时不消费 task，调用方可安全重试
     /// @return 队列满时返回 false
-    bool enqueue(Task task) noexcept;
+    bool enqueue(Task&& task) noexcept;
 
     /// 多消费者安全出队
     /// @return 队列空时返回 nullopt

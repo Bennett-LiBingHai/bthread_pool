@@ -1,4 +1,5 @@
 #include "time_wheel.h"
+#include <pthread.h>
 
 TimeWheel::TimeWheel(size_t slot_count, size_t tick_ms, TaskSink sink)
     : slot_count_{slot_count}
@@ -62,6 +63,7 @@ void TimeWheel::add_task(std::chrono::milliseconds delay, Task task) {
 }
 
 void TimeWheel::tick_loop() {
+    pthread_setname_np(pthread_self(), "tp_tw");
     while (running_.load(std::memory_order_acquire)) {
         std::unique_lock<std::mutex> lock(mtx_);
         // 等待一个 tick 间隔或被 stop() 唤醒

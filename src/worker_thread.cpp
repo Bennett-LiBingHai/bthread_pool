@@ -1,5 +1,9 @@
 #include "worker_thread.h"
 #include "event_count.h"
+#include <pthread.h>
+#include <string>
+
+thread_local WorkerThread* WorkerThread::tls_current_worker_ = nullptr;
 
 WorkerThread::WorkerThread(size_t worker_id,
     const ThreadPoolConfig& config,
@@ -16,7 +20,8 @@ WorkerThread::WorkerThread(size_t worker_id,
     normal_queue_{config.local_queue_capacity},
     low_queue_{config.local_queue_capacity},
     steal_round_{worker_id_}
-{}
+{
+}
 
 WorkerThread::~WorkerThread(){
     stop();
@@ -54,10 +59,22 @@ void WorkerThread::request_stop(){
     running_.store(false,std::memory_order_release);
 }
 
+/// 裸 join（不设置任何标志，假设调用方已设好 drain_on_exit_ 和 running_）。
+/// 注意：调用方负责在 join 前通过 event_.notify_all() 唤醒可能阻塞的线程。
+void WorkerThread::join(){
+    if(thread_.joinable()){
+        thread_.join();
+    }
+}
+
 // ========== 主循环 ==========
 
 /// 主循环：取任务 → 执行 → 重复
 void WorkerThread::run_loop(){
+    tls_current_worker_ = this;
+    std::string name = "tp_w" + std::to_string(worker_id_);
+    pthread_setname_np(pthread_self(), name.c_str());
+
     while(running_.load(std::memory_order_acquire)){
         auto task=fetch_task();
         if(task.has_value()){
@@ -73,54 +90,73 @@ void WorkerThread::run_loop(){
         }
     }
 
-    // M5: 优雅停止时 drain 本地队列中的剩余任务
+    // M5: 优雅停止时 drain 本地队列 + 全局队列中的剩余任务
     if(drain_on_exit_.load(std::memory_order_acquire)){
         while(true){
             auto task=pop_any_local();
+            if(!task.has_value()){
+                task=global_queue_->dequeue();
+            }
             if(!task.has_value()) break;
             (*task)();
             completed_counter_->fetch_add(1,std::memory_order_release);
         }
     }
+
+    tls_current_worker_ = nullptr;
 }
 
 // ========== 核心调度：按优先级取任务 ==========
 
 /// 按优先级取任务（核心调度逻辑）
 std::optional<Task> WorkerThread::fetch_task(){
-    // 1. 防饥饿：每 STARVATION_INTERVAL 次高优后，强制优先检查低优
-    //    即使高优队列非空也检查，防止低优任务无限等待
+    // 1. 普通饥饿防护：每 STARVATION_INTERVAL 次高优后，强制检查普通
+    //    防止高优任务持续涌入时普通任务无限等待
     if(starvation_counter_>=STARVATION_INTERVAL){
-        auto task=low_queue_.pop();
+        auto task=normal_queue_.pop();
         if(task.has_value()){
             starvation_counter_=0;
             return task;
         }
     }
 
-    // 2. 高优队列
+    // 2. 低优饥饿防护：每 LOW_STARVATION_INTERVAL 次高优+普通后，强制检查低优
+    //    防止高优+普通任务共同饿死低优
+    if(low_starvation_counter_>=LOW_STARVATION_INTERVAL){
+        auto task=low_queue_.pop();
+        if(task.has_value()){
+            low_starvation_counter_=0;
+            return task;
+        }
+    }
+
+    // 3. 高优队列
     auto task=high_queue_.pop();
     if(task.has_value()){
-        starvation_counter_++;
+        starvation_counter_++;       // 高优记入普通饥饿
+        low_starvation_counter_++;   // 高优记入低优饥饿
         return task;
     }
 
-    // 3. 普通队列
+    // 4. 普通队列
     task=normal_queue_.pop();
-    if(task.has_value()) return task;
+    if(task.has_value()){
+        low_starvation_counter_++;   // 普通记入低优饥饿
+        return task;
+    }
 
-    // 4. 低优队列（正常路径，非饥饿强制时）
+    // 5. 低优队列（正常路径）
     task=low_queue_.pop();
     if(task.has_value()) return task;
 
-    // 5. 全局队列批量拉取，按优先级分发
+    // 6. 全局队列批量拉取，按优先级分发
     auto batch=global_queue_->dequeue_batch(config_.batch_size);
     if(!batch.empty()){
         distribute_batch(std::move(batch));
         return pop_any_local();
     }
 
-    // 6. 按优先级窃取
+    // 7. 按优先级窃取
     if(config_.enable_work_stealing){
         return steal_by_priority();
     }
@@ -130,25 +166,23 @@ std::optional<Task> WorkerThread::fetch_task(){
 
 // ========== 批量分发 ==========
 
-/// 将批量任务按优先级分发到三个本地队列
+/// 将批量任务按优先级分发到三个本地队列。
 void WorkerThread::distribute_batch(std::vector<Task> batch){
+    auto queue_for = [this](Priority p) -> WorkStealingQueue& {
+        switch (p) {
+            case Priority::High:   return high_queue_;
+            case Priority::Normal: return normal_queue_;
+            case Priority::Low:    return low_queue_;
+        }
+        return low_queue_;  // unreachable
+    };
+
     for(auto& t:batch){
-        switch(t.get_priority()){
-        case Priority::High:
-            if(!high_queue_.push(std::move(t))){
-                global_queue_->enqueue(std::move(t)); // 队列满则回退全局
-            }
-            break;
-        case Priority::Normal:
-            if(!normal_queue_.push(std::move(t))){
-                global_queue_->enqueue(std::move(t));
-            }
-            break;
-        case Priority::Low:
-            if(!low_queue_.push(std::move(t))){
-                global_queue_->enqueue(std::move(t));
-            }
-            break;
+        auto& q = queue_for(t.get_priority());
+        if(!q.full()){
+            q.push(std::move(t));
+        }else{
+            global_queue_->enqueue(std::move(t));
         }
     }
 }
@@ -164,59 +198,53 @@ std::optional<Task> WorkerThread::pop_any_local(){
 
 // ========== 优先级窃取 ==========
 
-/// 按优先级从其他线程窃取（高→普通→低，跨所有 peer）
+/// 按优先级从其他线程窃取（高→普通→低，每轮最多检查 steal_max_peers 个 peer）
+/// 利用时间局部性：从上次成功的 peer 之后继续，减少无效 CAS。
 std::optional<Task> WorkerThread::steal_by_priority(){
     const size_t n=peers_->size();
     if(n<=1) return std::nullopt;
 
-    // 第一轮：所有 peer 的高优队列
-    for(size_t i=0;i<n;++i){
-        steal_round_=(steal_round_+1)%n;
-        auto peer=(*peers_)[steal_round_];
-        if(peer->get_thread_id()==get_thread_id()) continue;
-        auto t=peer->try_steal_high();
-        if(t.has_value()){
-            steal_success_->fetch_add(1,std::memory_order_release);
-            return t;
+    size_t max_check = std::min(n, config_.steal_max_peers);
+    auto tid = get_thread_id();
+
+    for (int prio = 0; prio < 3; ++prio) {
+        for (size_t i = 0; i < max_check; ++i) {
+            steal_round_ = (steal_round_ + 1) % n;
+            auto peer = (*peers_)[steal_round_];
+            if (peer->get_thread_id() == tid) continue;
+
+            std::optional<Task> t;
+            switch (prio) {
+                case 0: t = peer->try_steal_high(); break;
+                case 1: t = peer->try_steal_normal(); break;
+                case 2: t = peer->try_steal_low(); break;
+            }
+            if (t.has_value()) {
+                steal_success_->fetch_add(1, std::memory_order_release);
+                return t;
+            }
         }
     }
 
-    // 第二轮：所有 peer 的普通队列
-    for(size_t i=0;i<n;++i){
-        steal_round_=(steal_round_+1)%n;
-        auto peer=(*peers_)[steal_round_];
-        if(peer->get_thread_id()==get_thread_id()) continue;
-        auto t=peer->try_steal_normal();
-        if(t.has_value()){
-            steal_success_->fetch_add(1,std::memory_order_release);
-            return t;
-        }
-    }
-
-    // 第三轮：所有 peer 的低优队列
-    for(size_t i=0;i<n;++i){
-        steal_round_=(steal_round_+1)%n;
-        auto peer=(*peers_)[steal_round_];
-        if(peer->get_thread_id()==get_thread_id()) continue;
-        auto t=peer->try_steal_low();
-        if(t.has_value()){
-            steal_success_->fetch_add(1,std::memory_order_release);
-            return t;
-        }
-    }
-
-    steal_fail_->fetch_add(1,std::memory_order_release);
+    steal_fail_->fetch_add(1, std::memory_order_release);
     return std::nullopt;
 }
 
 // ========== 按优先级推入本地队列 ==========
 
 /// 将任务推入对应优先级的本地队列（供子任务优化使用）
-bool WorkerThread::push_task(Task task){
+/// 注意：满时返回 false 且不消费 task，调用方可回退全局队列
+bool WorkerThread::push_task(Task& task){
     switch(task.get_priority()){
-    case Priority::High:   return high_queue_.push(std::move(task));
-    case Priority::Normal: return normal_queue_.push(std::move(task));
-    case Priority::Low:    return low_queue_.push(std::move(task));
+    case Priority::High:
+        if(!high_queue_.full()) return high_queue_.push(std::move(task));
+        return false;
+    case Priority::Normal:
+        if(!normal_queue_.full()) return normal_queue_.push(std::move(task));
+        return false;
+    case Priority::Low:
+        if(!low_queue_.full()) return low_queue_.push(std::move(task));
+        return false;
     }
     return false;
 }
@@ -282,10 +310,11 @@ std::thread::id WorkerThread::get_thread_id() const{
     return thread_.get_id();
 }
 
-/// 查看是否有任务（三个本地队列 + 全局队列）
+/// 查看是否有任务（快速路径：先查全局队列，再查本地三个队列）
 bool WorkerThread::has_work() const{
+    if(!global_queue_->empty()) return true;
     return !high_queue_.empty()||!normal_queue_.empty()
-        ||!low_queue_.empty()||!global_queue_->empty();
+        ||!low_queue_.empty();
 }
 
 // ========== 等待（与 M4 相同，使用 EventCount）==========

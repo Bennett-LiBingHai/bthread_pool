@@ -49,7 +49,7 @@ public:
     /// @tparam Args 参数类型
     /// @param func  可调用对象
     /// @param args  参数
-    /// @return future，调用方可阻塞等待结果
+    /// @return std::future，调用方可阻塞等待结果
     /// @throws std::runtime_error 如果线程池未运行或队列满
     template <typename F, typename... Args>
     [[nodiscard]] auto submit(F&& func, Args&&... args)
@@ -64,15 +64,15 @@ public:
         auto promise = std::make_shared<std::promise<R>>();
         auto future = promise->get_future();
 
-        auto callable = [promise = std::move(promise),
-                         bound = std::bind(std::forward<F>(func),
-                                           std::forward<Args>(args)...)]() mutable {
+        auto callable = [promise,
+                         func = std::forward<F>(func),
+                         ...args = std::forward<Args>(args)]() mutable {
             try {
                 if constexpr (std::is_void_v<R>) {
-                    bound();
+                    func(std::forward<Args>(args)...);
                     promise->set_value();
                 } else {
-                    promise->set_value(bound());
+                    promise->set_value(func(std::forward<Args>(args)...));
                 }
             } catch (...) {
                 promise->set_exception(std::current_exception());
@@ -82,14 +82,24 @@ public:
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
         Task task(id, std::move(callable));
 
-        bool enqueued = global_queue_.enqueue(std::move(task));
-        if (!enqueued) {
+        // M5: 直接入全局队列。不推入 worker 本地队列的原因是：
+        // WorkStealingQueue 为 Chase-Lev SPSC 队列，push 只能由 owner 单生产者调用。
+        // 外部线程与 worker 线程（distribute_batch）并发 push 会导致 tail_ 竞争，任务丢失。
+        // Worker 在 fetch_task() 中会批量从全局队列拉取并按优先级分发到本地队列。
+        // enqueue_global: 队列满时立即触发扩容并退避重试，防止弹性扩容来不及响应。
+        if (!enqueue_global(std::move(task))) {
             total_rejected_.fetch_add(1, std::memory_order_relaxed);
             throw std::runtime_error("Task queue is full");
         }
 
         total_submitted_.fetch_add(1, std::memory_order_relaxed);
-        event_.notify_one();
+        // 只在队列较空时唤醒 worker（刚入队后 size∈[1,notify_threshold]），
+        // 队列已有积压时 worker 必然在忙，无需 syscall。
+        // workers 用 100µs 定时等，极偶尔漏唤醒最多多等 100µs。
+        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
+            total_notifications_.fetch_add(1, std::memory_order_relaxed);
+            event_.notify_one();
+        }
         return future;
     }
 
@@ -99,7 +109,7 @@ public:
     /// @param priority 任务优先级
     /// @param func  可调用对象
     /// @param args  参数
-    /// @return future
+    /// @return std::future
     template <typename F, typename... Args>
     [[nodiscard]] auto submit_with_priority(Priority priority, F&& func, Args&&... args)
         -> std::future<std::invoke_result_t<F, Args...>>
@@ -113,15 +123,15 @@ public:
         auto promise = std::make_shared<std::promise<R>>();
         auto future = promise->get_future();
 
-        auto callable = [promise = std::move(promise),
-                         bound = std::bind(std::forward<F>(func),
-                                           std::forward<Args>(args)...)]() mutable {
+        auto callable = [promise,
+                         func = std::forward<F>(func),
+                         ...args = std::forward<Args>(args)]() mutable {
             try {
                 if constexpr (std::is_void_v<R>) {
-                    bound();
+                    func(std::forward<Args>(args)...);
                     promise->set_value();
                 } else {
-                    promise->set_value(bound());
+                    promise->set_value(func(std::forward<Args>(args)...));
                 }
             } catch (...) {
                 promise->set_exception(std::current_exception());
@@ -131,14 +141,17 @@ public:
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
         Task task(id, std::move(callable), priority);
 
-        bool enqueued = global_queue_.enqueue(std::move(task));
-        if (!enqueued) {
+        // M5: 直接入全局队列（原因同 submit()，避免 SPSC 多生产者竞争）
+        if (!enqueue_global(std::move(task))) {
             total_rejected_.fetch_add(1, std::memory_order_relaxed);
             throw std::runtime_error("Task queue is full");
         }
 
         total_submitted_.fetch_add(1, std::memory_order_relaxed);
-        event_.notify_one();
+        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
+            total_notifications_.fetch_add(1, std::memory_order_relaxed);
+            event_.notify_one();
+        }
         return future;
     }
 
@@ -149,7 +162,7 @@ public:
     /// @param delay 延迟时长
     /// @param func  可调用对象
     /// @param args  参数
-    /// @return future
+    /// @return std::future
     template <typename F, typename... Args>
     [[nodiscard]] auto submit_delayed(std::chrono::milliseconds delay,
                                       F&& func, Args&&... args)
@@ -164,15 +177,15 @@ public:
         auto promise = std::make_shared<std::promise<R>>();
         auto future = promise->get_future();
 
-        auto callable = [promise = std::move(promise),
-                         bound = std::bind(std::forward<F>(func),
-                                           std::forward<Args>(args)...)]() mutable {
+        auto callable = [promise,
+                         func = std::forward<F>(func),
+                         ...args = std::forward<Args>(args)]() mutable {
             try {
                 if constexpr (std::is_void_v<R>) {
-                    bound();
+                    func(std::forward<Args>(args)...);
                     promise->set_value();
                 } else {
-                    promise->set_value(bound());
+                    promise->set_value(func(std::forward<Args>(args)...));
                 }
             } catch (...) {
                 promise->set_exception(std::current_exception());
@@ -185,6 +198,48 @@ public:
         total_submitted_.fetch_add(1, std::memory_order_relaxed);
         time_wheel_.add_task(delay, std::move(task));  // M5: 接入时间轮，到期后回调入队
         return future;
+    }
+
+    // ========== 批量提交（M6：省略 promise/future，纯 fire-and-forget）==========
+
+    /// 批量提交任务，不返回 future。
+    /// 以迭代器区间 [first, last) 输入，所有任务共享一次 notify。
+    /// 适用场景：大量计算密集型任务、数据并行处理。
+    /// @tparam Iterator  前向迭代器，解引用得到可调用对象（void()）
+    /// @param first      起始迭代器
+    /// @param last       结束迭代器
+    /// @throws std::runtime_error 如果线程池未运行或队列满
+    template <typename Iterator>
+    void submit_batch(Iterator first, Iterator last) {
+        static_assert(std::is_invocable_r_v<void, decltype(*first)>,
+            "submit_batch: iterator must dereference to a callable with signature void()");
+
+        if (!running_.load(std::memory_order_acquire)) {
+            throw std::runtime_error("ThreadPool is not running");
+        }
+
+        size_t count = 0;
+        for (auto it = first; it != last; ++it) {
+            uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
+            Task task(id, *it);
+
+            if (!global_queue_.enqueue(std::move(task))) {
+                if (!enqueue_global(std::move(task))) {
+                    total_rejected_.fetch_add(1, std::memory_order_relaxed);
+                    total_submitted_.fetch_add(count, std::memory_order_relaxed);
+                    throw std::runtime_error("Task queue is full");
+                }
+            }
+            ++count;
+        }
+
+        total_submitted_.fetch_add(count, std::memory_order_relaxed);
+        total_batch_submissions_.fetch_add(1, std::memory_order_relaxed);
+
+        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
+            total_notifications_.fetch_add(1, std::memory_order_relaxed);
+            event_.notify_one();
+        }
     }
 
     // ========== 生命周期管理 ==========
@@ -209,13 +264,13 @@ public:
     /// @param task 待入队任务
     void enqueue_task(Task task);
 
-    /// 尝试获取当前执行线程对应的工作线程索引。
-    /// @return 如果当前线程是工作线程则返回其索引，否则返回 nullopt
-    std::optional<size_t> current_worker_index() const;
-
 private:
     /// 创建核心工作线程
     void create_workers();
+
+    /// 将任务入队全局队列（供 submit 模板使用）。
+    /// 若队列满则立即触发扩容并带退避重试，超时后返回 false。
+    bool enqueue_global(Task task);
 
     // ---- M5: 弹性扩缩 ----
     void start_monitor();       // 启动监控线程
@@ -223,6 +278,10 @@ private:
     void try_scale_up();        // 尝试扩容（全局队列利用率高时）
     void try_scale_down();      // 尝试缩容（非核心线程空闲超时时）
     void add_worker();          // 创建并启动一个新工作线程
+
+    // ---- M5: Worker 停止辅助 ----
+    void stop_all_workers(bool drain);    // 停止所有 worker：设标志 → notify_all → join
+    void stop_one_worker(WorkerThread* worker, bool drain);  // 停止单个 worker
 
     ThreadPoolConfig config_;
     MPMCQueue global_queue_;
@@ -240,6 +299,7 @@ private:
     std::thread monitor_thread_;                  // 监控线程
     mutable std::mutex workers_mtx_;              // 保护 workers_/worker_ptrs_ 并发追加与遍历
     std::chrono::steady_clock::time_point last_scale_time_{};  // 上次扩缩时间（冷却用）
+    std::atomic<size_t> next_worker_for_submit_{0};  // round-robin 计数器，分发任务到 worker 本地队列
 
     // ---- 统计计数器 ----
     std::atomic<uint64_t> total_submitted_{0};
@@ -248,6 +308,8 @@ private:
     std::atomic<uint64_t> steal_success_count_{0};
     std::atomic<uint64_t> steal_fail_count_{0};
     std::atomic<uint64_t> next_task_id_{0};
+    std::atomic<uint64_t> total_batch_submissions_{0};
+    std::atomic<uint64_t> total_notifications_{0};
 
     // ---- 同步原语 ----
     EventCount event_;

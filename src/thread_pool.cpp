@@ -1,4 +1,31 @@
 #include "thread_pool.h"
+#include <pthread.h>
+
+/// 验证配置参数，不合法时直接抛异常，不做静默修正。
+static void validate_config(const ThreadPoolConfig& cfg) {
+    if (cfg.core_threads == 0)
+        throw std::invalid_argument("core_threads must be > 0");
+    if (cfg.max_threads < cfg.core_threads)
+        throw std::invalid_argument("max_threads must be >= core_threads");
+    if (cfg.queue_capacity == 0)
+        throw std::invalid_argument("queue_capacity must be > 0");
+    if (cfg.local_queue_capacity == 0)
+        throw std::invalid_argument("local_queue_capacity must be > 0");
+    if (cfg.batch_size == 0 || cfg.batch_size > cfg.local_queue_capacity / 2)
+        throw std::invalid_argument("batch_size must be in (0, local_queue_capacity/2]");
+    if (cfg.time_wheel_slots == 0)
+        throw std::invalid_argument("time_wheel_slots must be > 0");
+    if (cfg.time_wheel_tick_ms == 0)
+        throw std::invalid_argument("time_wheel_tick_ms must be > 0");
+    if (cfg.scale_cooldown.count() <= 0)
+        throw std::invalid_argument("scale_cooldown must be > 0ms");
+    if (cfg.idle_timeout.count() <= 0)
+        throw std::invalid_argument("idle_timeout must be > 0ms");
+    if (cfg.notify_threshold == 0)
+        throw std::invalid_argument("notify_threshold must be > 0");
+    if (cfg.steal_max_peers == 0)
+        throw std::invalid_argument("steal_max_peers must be > 0");
+}
 
 /// 使用配置构造线程池，自动创建工作线程并启动。
 /// M5: 额外初始化 TimeWheel 和弹性监控线程。
@@ -12,6 +39,7 @@ ThreadPool::ThreadPool(const ThreadPoolConfig& config)
                       event_.notify_one();
                   })
 {
+    validate_config(config_);
     create_workers();
     last_scale_time_ = std::chrono::steady_clock::now();
     running_ = true;
@@ -46,30 +74,20 @@ void ThreadPool::create_workers() {
 /// 优雅关闭：先停时间轮和监控线程，再等待工作线程完成。
 void ThreadPool::shutdown() {
     time_wheel_.stop();          // M5: 停止接收新延迟任务
-    running_.store(false, std::memory_order_release);
-    event_.notify_all();
-    if (monitor_thread_.joinable()) {
-        monitor_thread_.join();  // M5: 等待监控线程退出
-    }
-    for (auto& worker : workers_) {
-        if (worker->is_running()) {
-            worker->stop();      // 只 join 还在运行的线程
-        }
-    }
-}
-
-/// 立即关闭：先停时间轮和监控线程，再强制停止所有工作线程。
-void ThreadPool::shutdown_now() {
-    time_wheel_.stop_now();    // M5: 立即停止时间轮，丢弃未到期任务
-    running_.store(false, std::memory_order_release);
-    event_.notify_all();
+    running_.store(false, std::memory_order_release); // 拒绝新提交
+    stop_all_workers(true);      // drain → notify_all → join
     if (monitor_thread_.joinable()) {
         monitor_thread_.join();
     }
-    for (auto& worker : workers_) {
-        if (worker->is_running()) {
-            worker->stop_now();  // 立即停止，丢弃本地队列任务
-        }
+}
+
+/// 立即关闭：不 drain，强制停止所有工作线程。
+void ThreadPool::shutdown_now() {
+    time_wheel_.stop_now();    // M5: 立即停止时间轮，丢弃未到期任务
+    running_.store(false, std::memory_order_release);
+    stop_all_workers(false);   // 不 drain → notify_all → join
+    if (monitor_thread_.joinable()) {
+        monitor_thread_.join();
     }
 }
 
@@ -94,30 +112,43 @@ ThreadPoolStats ThreadPool::get_stats() const {
         steal_fail_count_.load(std::memory_order_acquire),
         global_queue_.size(),
         active,              // active_workers: 正在运行的
-        workers_.size()      // total_workers: 所有已创建的（含已停止）
+        workers_.size(),     // total_workers: 所有已创建的（含已停止）
+        total_batch_submissions_.load(std::memory_order_acquire),
+        total_notifications_.load(std::memory_order_acquire),
     };
 }
 
 /// 将任务推入当前工作线程的本地队列；若不在工作线程上下文中则入全局队列。
-/// 持锁遍历 workers_，防止与 add_worker 并发修改导致数据竞争。
+/// M6: 通过 thread_local WorkerThread 指针实现 O(1) 无锁查找，不再持 workers_mtx_。
 void ThreadPool::enqueue_task(Task task) {
-    std::lock_guard<std::mutex> lock(workers_mtx_);
-    auto cwi = current_worker_index();
-    if (!cwi.has_value() || !workers_[*cwi]->push_task(std::move(task))) {
-        global_queue_.enqueue(std::move(task));
+    auto* worker = WorkerThread::current_worker();
+    if (worker && worker->is_running() && worker->push_task(task)) {
+        return;  // 入本地队列成功
     }
+    // 本地队列满或不在 worker 上下文 → 回退全局
+    global_queue_.enqueue(std::move(task));
 }
 
-/// 尝试获取当前执行线程对应的工作线程索引。
-/// 由于 workers_ 只增不减且预分配了 capacity，遍历期间新增元素不影响已有索引有效性。
-std::optional<size_t> ThreadPool::current_worker_index() const {
-    auto current_tid = std::this_thread::get_id();
-    for (size_t i = 0; i < workers_.size(); ++i) {
-        if (workers_[i]->is_running() && workers_[i]->get_thread_id() == current_tid) {
-            return i;
-        }
+// ================================================================
+// 入队重试（供 submit 模板使用）
+// ================================================================
+
+/// 将任务入队全局队列，满时立即触发扩容并退避重试。
+/// 退避窗口 ~100ms，给 try_scale_up 预留反应时间。
+/// @return 入队成功返回 true，超时后仍满返回 false
+bool ThreadPool::enqueue_global(Task task) {
+    if (global_queue_.enqueue(std::move(task))) return true;
+
+    // 队列已满 → 立即触发扩容（不等监控周期）
+    try_scale_up();
+
+    // 退避重试：最多等 ~100ms，给新 worker 启动时间
+    static constexpr int MAX_RETRIES = 20;
+    for (int i = 1; i <= MAX_RETRIES; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (global_queue_.enqueue(std::move(task))) return true;
     }
-    return std::nullopt;
+    return false;
 }
 
 // ================================================================
@@ -133,6 +164,7 @@ void ThreadPool::start_monitor() {
 /// 检查间隔 = scale_cooldown / 5，保证冷却期内能多次路过检测，
 /// 又不会过于频繁地无效轮询。
 void ThreadPool::monitor_loop() {
+    pthread_setname_np(pthread_self(), "tp_mon");
     auto check_interval = config_.scale_cooldown / 5;
 
     while (running_.load(std::memory_order_acquire)) {
@@ -177,7 +209,6 @@ void ThreadPool::try_scale_up() {
 /// 尝试缩容：找到非核心、未执行、空闲超时的活跃线程，停止它。
 /// 不将 WorkerThread 从 vector 中移除（避免 worker_ptrs_ 裸指针/索引失效），
 /// 仅 stop 其内部线程。该槽位后续可被 add_worker 复用。
-/// 注意：在锁外调用 worker->stop()，避免持锁 join 导致死锁。
 void ThreadPool::try_scale_down() {
     WorkerThread* target = nullptr;
     {
@@ -186,27 +217,53 @@ void ThreadPool::try_scale_down() {
         for (size_t i = config_.core_threads; i < workers_.size(); ++i) {
             auto& worker = workers_[i];
 
-            // 已停止 → 跳过
             if (!worker->is_running()) continue;
-
-            // 正在执行任务 → 跳过
             if (worker->is_executing()) continue;
-
-            // 空闲不足 → 跳过
             if (worker->idle_duration() < config_.idle_timeout) continue;
 
-            // 符合缩容条件：标记停止（不持锁 join）
-            worker->request_stop();
             target = worker.get();
-            break;  // 每次只缩一个，下个周期再检查
+            break;
         }
     }
 
-    // 锁外 join：run_loop 会因 running_==false 快速退出
+    // 锁外停止（drain → notify → join）
     if (target) {
-        event_.notify_all();   // 唤醒可能正在 wait_for_work 的线程
-        target->stop();        // join 直到 run_loop 退出
+        stop_one_worker(target, true);
     }
+}
+
+// ================================================================
+// M5: Worker 停止辅助函数
+// ================================================================
+
+/// 停止所有工作线程。
+/// 关键顺序：先设 drain（若需要）→ 再设 running_=false → 最后 notify_all + join。
+/// 所有标志必须在 notify_all 之前设好，否则 worker 被唤醒后看不到 running_==false 而重新阻塞。
+void ThreadPool::stop_all_workers(bool drain) {
+    if (drain) {
+        for (auto& worker : workers_) {
+            worker->set_drain_on_exit();
+        }
+    }
+    for (auto& worker : workers_) {
+        worker->request_stop();
+    }
+
+    event_.notify_all();  // 一次性唤醒所有 worker
+
+    for (auto& worker : workers_) {
+        worker->join();
+    }
+}
+
+/// 停止单个工作线程（供弹性缩容使用）。
+void ThreadPool::stop_one_worker(WorkerThread* worker, bool drain) {
+    if (drain) {
+        worker->set_drain_on_exit();
+    }
+    worker->request_stop();
+    event_.notify_all();
+    worker->join();
 }
 
 /// 创建或复用一个工作线程。

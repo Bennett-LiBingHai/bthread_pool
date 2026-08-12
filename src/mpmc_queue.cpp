@@ -19,7 +19,7 @@ MPMCQueue::~MPMCQueue() = default;
 
 // ========== 入队（多生产者）==========
 
-bool MPMCQueue::enqueue(Task task) noexcept {
+bool MPMCQueue::enqueue(Task&& task) noexcept {
     size_t pos = tail_.load(std::memory_order_relaxed);
     for (;;) {
         auto& slot = buffer_[pos & mask_];
@@ -81,20 +81,52 @@ std::optional<Task> MPMCQueue::dequeue() noexcept {
     }
 }
 
-// ========== 批量出队 ==========
+// ========== 批量出队（单次 CAS）==========
 
+/// 批量出队：用一次 CAS 抢占 head_ 的一段区间，每 slot 等待生产者就绪后收集。
+/// 把 N 次 CAS 降为 1 次，大幅减少多消费者时 head_ 的争用。
 std::vector<Task> MPMCQueue::dequeue_batch(size_t max_count) {
-    std::vector<Task> batch;
-    batch.reserve(max_count);
-    for (size_t i = 0; i < max_count; ++i) {
-        auto task = dequeue();
-        if (task.has_value()) {
-            batch.push_back(std::move(*task));
-        } else {
-            break;
+    if (max_count == 0) return {};
+
+    size_t pos = head_.load(std::memory_order_relaxed);
+
+    for (;;) {
+        size_t tail_snap = tail_.load(std::memory_order_acquire);
+        size_t available = (tail_snap > pos) ? (tail_snap - pos) : 0;
+        if (available == 0) return {};
+
+        size_t count = std::min(max_count, available);
+
+        // 单次 CAS 抢占 [pos, pos+count)
+        // 成功时 pos 不被修改（保持原 head 值），失败时 pos 更新为当前 head 并重试
+        if (head_.compare_exchange_weak(pos, pos + count,
+                std::memory_order_acq_rel, std::memory_order_relaxed)) {
+            std::vector<Task> batch;
+            batch.reserve(count);
+
+            for (size_t i = 0; i < count; ++i) {
+                size_t idx = pos + i;
+                auto& slot = buffer_[idx & mask_];
+
+                // 等待生产者完成写入（tail CAS 成功但 sequence 尚未更新）
+                while (slot.sequence.load(std::memory_order_acquire) != idx + 1) {
+                    // 窗口极短，自旋等待即可
+                    #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+                        __builtin_ia32_pause();
+                    #elif defined(__aarch64__) || defined(_M_ARM64)
+                        __asm__ volatile("yield");
+                    #endif
+                }
+
+                batch.push_back(std::move(slot.data));
+                slot.sequence.store(idx + capacity_,
+                                    std::memory_order_release);
+            }
+
+            return batch;
         }
+        // CAS 失败：pos 已被 compare_exchange_weak 更新为当前 head_，循环重试
     }
-    return batch;
 }
 
 // ========== 近似查询 ==========

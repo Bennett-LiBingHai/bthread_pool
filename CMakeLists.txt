@@ -6,7 +6,7 @@ project(
     LANGUAGES CXX C
 )
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # file(GLOB_RECURSE SRC_FILES ${CMAKE_SOURCE_DIR}/src/*.cpp)
@@ -59,4 +59,13 @@ if(BUILD_TESTS)
     add_executable(test_time_wheel ${CMAKE_SOURCE_DIR}/test/time_wheel_test.cpp)
     target_link_libraries(test_time_wheel thread_pool GTest::GTest GTest::Main)
     add_test(NAME time_wheel COMMAND test_time_wheel)
+
+    # ThreadPool 集成测试（M5：优先级调度、防饥饿、延迟任务、停止行为）
+    add_executable(test_thread_pool ${CMAKE_SOURCE_DIR}/test/thread_pool_test.cpp)
+    target_link_libraries(test_thread_pool thread_pool GTest::GTest GTest::Main)
+    add_test(NAME thread_pool COMMAND test_thread_pool)
+
+    # ThreadPool 性能 benchmark（非测试，手动运行）
+    add_executable(bench_thread_pool ${CMAKE_SOURCE_DIR}/test/thread_pool_benchmark.cpp)
+    target_link_libraries(bench_thread_pool thread_pool Threads::Threads)
 endif()

@@ -141,12 +141,10 @@ TEST(WorkStealingQueueTest, ConcurrentSteal) {
 // ============================================================
 
 TEST(WorkStealingQueueTest, PushFull) {
-    WorkStealingQueue q(2); // 向上取整，capacity_ = 2
+    WorkStealingQueue q(2); // capacity_ = 2，有效容量 = 1（预留 1 槽位防绕回竞争）
     EXPECT_TRUE(q.push(Task(1, [] {})));
-    EXPECT_TRUE(q.push(Task(2, [] {})));
-    // 第三个应拒绝
-    bool ok = q.push(Task(3, [] {}));
-    EXPECT_FALSE(ok);
+    // 第二个应拒绝（1 >= capacity_-1 = 1）
+    EXPECT_FALSE(q.push(Task(2, [] {})));
 }
 
 // ============================================================
@@ -323,15 +321,15 @@ TEST(WorkStealingQueueTest, RapidPushPop) {
 // ============================================================
 
 TEST(WorkStealingQueueTest, CapacityRounding) {
-    WorkStealingQueue q(3); // 向上取整到 4
-    for (int i = 0; i < 4; ++i) {
+    WorkStealingQueue q(3); // 向上取整 capacity_=4，有效容量=3
+    for (int i = 0; i < 3; ++i) {
         EXPECT_TRUE(q.push(Task(i, [] {})));
     }
-    EXPECT_FALSE(q.push(Task(4, [] {}))); // 第 5 个失败
+    EXPECT_FALSE(q.push(Task(4, [] {}))); // 第 4 个失败
 }
 
 TEST(WorkStealingQueueTest, CapacityOneRoundUp) {
-    WorkStealingQueue q(1); // capacity=1 已是 2 的幂
+    WorkStealingQueue q(1); // capacity_ 最小 2，有效容量 = 1
     EXPECT_TRUE(q.push(Task(1, [] {}))); // 1 个成功
     EXPECT_FALSE(q.push(Task(2, [] {}))); // 第 2 个失败
 }

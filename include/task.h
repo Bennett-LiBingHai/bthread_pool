@@ -1,36 +1,155 @@
 #pragma once
-#include"priority.h"
-#include<cstdint>
-#include<chrono>
-#include<functional>
+#include "priority.h"
+#include <cstdint>
+#include <functional>
+#include <new>
+#include <type_traits>
 
-//任务类
-class Task{
+/// 任务类 — M6: SBO 类型擦除替代 std::function
+///
+/// 48 字节 SBO buffer 覆盖绝大多数 lambda：
+///   - 捕获 2 个指针 + 1 个 int 的 lambda 约 40 字节 → SBO 命中，零堆分配
+///   - 超 SBO 的调用对象走堆分配
+///
+/// is_sbo_ 标志（而非 ptr_==buffer_ 指针比较）决定析构时是否释放内存。
+/// 移动后 source 的 is_sbo_ 保持原值不变（SBO 的 Model 仍在 source.buffer_ 中），
+/// dest 的 is_sbo_ 取决于数据来源。
+///
+/// M5 起延迟调度由 TimeWheel 负责，execute_time_ / is_ready() 已移除。
+class Task {
+    /// SBO 缓冲区大小，覆盖常见 lambda（2 指针 + 1-2 小值 ≈ 32-48 字节）
+    static constexpr size_t SBO_SIZE = 48;
+
+    // ========== 类型擦除骨架 ==========
+
+    /// 抽象接口：所有 Model<F> 通过此基类统一访问
+    struct Concept {
+        virtual ~Concept() = default;
+        virtual void invoke() = 0;                       // 执行可调用对象
+        virtual Concept* move_to(void* buffer) = 0;      // 移动构造到目标 buffer
+    };
+
+    /// 具体实现：存储任意可调用对象 F
+    template <typename F>
+    struct Model final : Concept {
+        F func;                                          // 实际的可调用对象
+
+        template <typename T>
+        explicit Model(T&& f) : func(std::forward<T>(f)) {}
+
+        void invoke() override { func(); }
+
+        Concept* move_to(void* buffer) override {
+            return ::new(buffer) Model(std::move(*this));
+        }
+    };
+
 public:
-    using Callable=std::function<void()>;//包装的函数类型
+    /// 默认构造（供 MPMCQueue / WorkStealingQueue 预分配 slots 使用）
+    Task() = default;
 
-    Task()=default;
-    Task(uint64_t task_id,Callable callable,Priority priority=Priority::Normal,const std::chrono::steady_clock::time_point& execute_time=std::chrono::steady_clock::now());
-    ~Task();
-    Task(Task&&) noexcept = default;
-    Task& operator=(Task&&) noexcept = default;
+    /// 从任意可调用对象构造任务
+    /// @tparam F         可调用对象类型（lambda、函数指针、std::function 等）
+    /// @tparam           通过 enable_if 排除 Task 自身，防止与移动构造歧义
+    /// @param  task_id   任务 ID（必传，调用方通过 next_task_id_ 分配）
+    /// @param  callable  可调用对象
+    /// @param  priority  优先级（默认 Normal）
+    template <typename F,
+              typename = std::enable_if_t<
+                  !std::is_same_v<std::decay_t<F>, Task>>>
+    explicit Task(uint64_t task_id,
+                  F&& callable,
+                  Priority priority = Priority::Normal)
+        : task_id_(task_id)
+        , priority_(priority)
+    {
+        using M = Model<std::decay_t<F>>;
+        // Model<F> 体积 ≤ SBO 且对齐兼容 → 就地构造，零堆分配
+        // 否则 → 堆分配
+        if constexpr (sizeof(M) <= SBO_SIZE &&
+                      alignof(M) <= alignof(std::max_align_t)) {
+            ptr_ = ::new(buffer_) M(std::forward<F>(callable));
+            is_sbo_ = true;
+        } else {
+            ptr_ = new M(std::forward<F>(callable));
+            is_sbo_ = false;
+        }
+    }
+
+    /// 析构：SBO → 调虚析构；堆分配 → 调虚析构 + 释放内存
+    ~Task() {
+        destroy();
+    }
+
+    /// 移动构造：SBO 源 → move_to 到目标 buffer；堆源 → 窃取指针
+    Task(Task&& other) noexcept
+        : task_id_(other.task_id_)
+        , priority_(other.priority_)
+    {
+        if (other.ptr_) {
+            if (other.is_sbo_) {
+                ptr_ = other.ptr_->move_to(buffer_);
+                is_sbo_ = true;
+            } else {
+                ptr_ = other.ptr_;
+                other.ptr_ = nullptr;
+                is_sbo_ = false;
+            }
+        }
+    }
+
+    /// 移动赋值：销毁当前 → 从 other 移动
+    Task& operator=(Task&& other) noexcept {
+        if (this != &other) {
+            destroy();
+            task_id_ = other.task_id_;
+            priority_ = other.priority_;
+            if (other.ptr_) {
+                if (other.is_sbo_) {
+                    ptr_ = other.ptr_->move_to(buffer_);
+                    is_sbo_ = true;
+                } else {
+                    ptr_ = other.ptr_;
+                    other.ptr_ = nullptr;
+                    is_sbo_ = false;
+                }
+            }
+        }
+        return *this;
+    }
+
     Task(const Task&) = delete;
     Task& operator=(const Task&) = delete;
 
-    //函数调用运算符，执行封装的任务逻辑，内部包裹异常捕获
+    // ---- 接口 ----
+
+    /// 执行任务（内部捕获异常，不向外传播）
     void operator()();
 
-    //判断任务是否到达执行时间，用于延迟任务调度判断
-    bool is_ready() const noexcept;
+    /// 获取任务优先级
+    Priority get_priority() const noexcept { return priority_; }
 
-    //获取任务优先级
-    Priority get_priority() const noexcept;
+    /// 获取任务 ID
+    uint64_t get_id() const noexcept { return task_id_; }
 
-    //获取任务Id
-    uint64_t get_id() const noexcept;
 private:
-    Priority priority_=Priority::Normal;//任务优先级
-    Callable callable_=nullptr;//可调用对象
-    uint64_t task_id_=0;//任务Id
-    std::chrono::steady_clock::time_point execute_time_=std::chrono::steady_clock::now();//计划执行时间戳
+    /// 销毁当前持有的可调用对象，指针置空
+    void destroy() {
+        if (ptr_) {
+            ptr_->~Concept();
+            if (!is_sbo_) ::operator delete(ptr_);
+            ptr_ = nullptr;
+        }
+    }
+
+    // ---- 成员 ----
+    alignas(std::max_align_t) char buffer_[SBO_SIZE]{};  // SBO 缓冲区，对齐到 max_align_t 兼容任意类型
+    Concept* ptr_ = nullptr;                               // 指向 buffer_（SBO）或堆分配 Model<F>
+    uint64_t task_id_ = 0;                                // 任务唯一 ID
+    Priority priority_ = Priority::Normal;                 // 任务优先级
+    bool is_sbo_ = false;                                  // true: ptr_ 指向 buffer_（析构时不 delete）
 };
+
+/// 编译期验证：Task 对齐必须 ≥ max_align_t，否则 MPMCQueue Slot 内 data 偏移可能不对齐
+static_assert(alignof(Task) >= alignof(std::max_align_t),
+    "Task alignment must be at least alignof(std::max_align_t) for SBO to work correctly");
