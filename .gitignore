@@ -1,0 +1,26 @@
+# ---------- 构建产物 ----------
+/build/
+build*/
+cmake-build-*/
+compile_commands.json
+
+# CMake / CTest 生成物
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+cmake_install.cmake
+
+# ---------- 工具缓存 ----------
+.cache/            # pre-commit
+.clangd/
+
+# ---------- 编辑器 / IDE ----------
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ---------- 平台 ----------
+.DS_Store
+Thumbs.db
