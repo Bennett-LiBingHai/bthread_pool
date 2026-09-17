@@ -1,8 +1,8 @@
 #pragma once
 
+#include "mpmc_queue.h"
 #include "task.h"
 #include "thread_pool_config.h"
-#include "mpmc_queue.h"
 #include "work_stealing_queue.h"
 
 #include <atomic>
@@ -13,12 +13,13 @@
 class EventCount;
 
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-  #include <emmintrin.h>
+    #include <emmintrin.h>
 #endif
 
 /// 工作线程，每个线程持有三个优先级 WorkStealingQueue（高/普通/低），
 /// 从本地/全局队列取任务执行，支持按优先级工作窃取。
-class WorkerThread {
+class WorkerThread
+{
 public:
     /// 构造函数
     /// @param worker_id    线程编号
@@ -29,14 +30,9 @@ public:
     /// @param steal_success     窃取成功计数器（非拥有）
     /// @param steal_fail        窃取失败计数器（非拥有）
     /// @param event            线程池事件计数器（非拥有，用于等待/唤醒）
-    WorkerThread(size_t worker_id,
-                 const ThreadPoolConfig& config,
-                 MPMCQueue* global_queue,
-                 std::vector<WorkerThread*>* peers,
-                 uint64_t* completed_counter,
-                 uint64_t* steal_success,
-                 uint64_t* steal_fail,
-                 EventCount* event);
+    WorkerThread(size_t worker_id, const ThreadPoolConfig& config, MPMCQueue* global_queue,
+                 std::vector<WorkerThread*>* peers, uint64_t* completed_counter,
+                 uint64_t* steal_success, uint64_t* steal_fail, EventCount* event);
 
     ~WorkerThread();
 
@@ -113,9 +109,9 @@ private:
     std::optional<Task> steal_by_priority();
 
     /// 从单个 peer 窃取：按高→普通→低尝试（仅供 steal_by_priority 调用）
-    std::optional<Task> try_steal_high();     // 偷高优队列
-    std::optional<Task> try_steal_normal();   // 偷普通队列
-    std::optional<Task> try_steal_low();      // 偷低优队列
+    std::optional<Task> try_steal_high();    // 偷高优队列
+    std::optional<Task> try_steal_normal();  // 偷普通队列
+    std::optional<Task> try_steal_low();     // 偷低优队列
 
     /// 等待任务
     void wait_for_work();
@@ -124,16 +120,17 @@ private:
     bool has_work() const;
 
     /// 防止CPU激进地猜测此前的写操作不需要等待
-    inline void spin_hint() {
-        #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-            _mm_pause();
-        #elif defined(__aarch64__) || defined(_M_ARM64)
-            __asm__ volatile("yield");
-        #endif
+    inline void spin_hint()
+    {
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+        _mm_pause();
+#elif defined(__aarch64__) || defined(_M_ARM64)
+        __asm__ volatile("yield");
+#endif
     }
 
-    size_t worker_id_;              // 线程编号
-    ThreadPoolConfig config_;       // 线程池配置副本
+    size_t worker_id_;         // 线程编号
+    ThreadPoolConfig config_;  // 线程池配置副本
 
     // ---- 三级优先级本地队列 ----
     WorkStealingQueue high_queue_;    // 高优先级本地队列
@@ -144,25 +141,25 @@ private:
     // 两个独立计数器：普通被高优饿死，低优被高优+普通共同饿死
     uint32_t starvation_counter_{0};                     // 高优执行计数→保护普通
     uint32_t low_starvation_counter_{0};                 // 高优+普通执行计数→保护低优
-    static constexpr uint32_t STARVATION_INTERVAL = 10;      // 每 N 次高优后强制检查普通
+    static constexpr uint32_t STARVATION_INTERVAL = 10;  // 每 N 次高优后强制检查普通
     static constexpr uint32_t LOW_STARVATION_INTERVAL = 15;  // 每 M 次高优/普通后强制检查低优
 
-    std::thread thread_;              // 底层 std::thread 对象
-    std::atomic<bool> running_{false}; // 运行标志
-    std::atomic<bool> drain_on_exit_{false}; // 退出时是否 drain 本地队列中的剩余任务
+    std::thread thread_;                      // 底层 std::thread 对象
+    std::atomic<bool> running_{false};        // 运行标志
+    std::atomic<bool> drain_on_exit_{false};  // 退出时是否 drain 本地队列中的剩余任务
 
     // ---- 非拥有指针（生命周期由 ThreadPool 保证）----
-    MPMCQueue* global_queue_;               // 全局 MPMC 队列指针
-    std::vector<WorkerThread*>* peers_;     // 所有工作线程裸指针列表（用于窃取）
-    uint64_t* completed_counter_; // 已完成任务计数（非原子，统计用）
-    uint64_t* steal_success_;     // 窃取成功计数（非原子，统计用）
-    uint64_t* steal_fail_;        // 窃取失败计数（非原子，统计用）
-    EventCount* event_;                        // 事件计数器（等待/唤醒）
+    MPMCQueue* global_queue_;            // 全局 MPMC 队列指针
+    std::vector<WorkerThread*>* peers_;  // 所有工作线程裸指针列表（用于窃取）
+    uint64_t* completed_counter_;        // 已完成任务计数（非原子，统计用）
+    uint64_t* steal_success_;            // 窃取成功计数（非原子，统计用）
+    uint64_t* steal_fail_;               // 窃取失败计数（非原子，统计用）
+    EventCount* event_;                  // 事件计数器（等待/唤醒）
 
     // ---- 空闲检测 ----
     std::atomic<std::chrono::steady_clock::rep> last_active_{
-        std::chrono::steady_clock::now().time_since_epoch().count()}; // 最后活跃时间戳
-    std::atomic<bool> is_executing_{false}; // 是否正在执行任务
+        std::chrono::steady_clock::now().time_since_epoch().count()};  // 最后活跃时间戳
+    std::atomic<bool> is_executing_{false};                            // 是否正在执行任务
 
     size_t steal_round_;  // 窃取轮转计数器（round-robin 起点）
 

@@ -6,7 +6,8 @@
 // 构造与执行
 // ============================================================
 
-TEST(TaskTest, ConstructAndExecute) {
+TEST(TaskTest, ConstructAndExecute)
+{
     int value = 0;
     Task task(1, [&value] { value = 42; });
     EXPECT_EQ(task.get_id(), 1);
@@ -14,7 +15,8 @@ TEST(TaskTest, ConstructAndExecute) {
     EXPECT_EQ(value, 42);
 }
 
-TEST(TaskTest, ExecuteWithCapturedResult) {
+TEST(TaskTest, ExecuteWithCapturedResult)
+{
     int result = 0;
     Task task(2, [&result] { result = 100; });
     task();
@@ -25,12 +27,14 @@ TEST(TaskTest, ExecuteWithCapturedResult) {
 // 优先级
 // ============================================================
 
-TEST(TaskTest, DefaultPriority) {
+TEST(TaskTest, DefaultPriority)
+{
     Task task(1, [] {});
     EXPECT_EQ(task.get_priority(), Priority::Normal);
 }
 
-TEST(TaskTest, ExplicitPriority) {
+TEST(TaskTest, ExplicitPriority)
+{
     Task high(1, [] {}, Priority::High);
     EXPECT_EQ(high.get_priority(), Priority::High);
 
@@ -42,7 +46,8 @@ TEST(TaskTest, ExplicitPriority) {
 // 移动语义
 // ============================================================
 
-TEST(TaskTest, MoveConstruct) {
+TEST(TaskTest, MoveConstruct)
+{
     int value = 0;
     Task a(1, [&value] { value = 99; });
     Task b(std::move(a));
@@ -50,7 +55,8 @@ TEST(TaskTest, MoveConstruct) {
     EXPECT_EQ(value, 99);
 }
 
-TEST(TaskTest, MoveAssign) {
+TEST(TaskTest, MoveAssign)
+{
     int v1 = 0, v2 = 0;
     Task a(1, [&v1] { v1 = 1; });
     Task b(2, [&v2] { v2 = 2; });
@@ -63,12 +69,14 @@ TEST(TaskTest, MoveAssign) {
 // 异常安全
 // ============================================================
 
-TEST(TaskTest, ExceptionDoesNotEscape) {
+TEST(TaskTest, ExceptionDoesNotEscape)
+{
     Task task(1, [] { throw std::runtime_error("boom"); });
     EXPECT_NO_THROW(task());
 }
 
-TEST(TaskTest, NormalTaskAfterException) {
+TEST(TaskTest, NormalTaskAfterException)
+{
     int value = 0;
     Task bad(1, [] { throw std::runtime_error("boom"); });
     Task good(2, [&value] { value = 77; });

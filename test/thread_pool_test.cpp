@@ -1,8 +1,8 @@
 #include "thread_pool.h"
 #include "thread_pool_config.h"
-#include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <gtest/gtest.h>
 #include <thread>
 #include <vector>
 
@@ -10,7 +10,8 @@
 // 基础 submit
 // ============================================================
 
-TEST(ThreadPoolTest, SubmitAndGetResult) {
+TEST(ThreadPoolTest, SubmitAndGetResult)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     ThreadPool pool(config);
@@ -19,7 +20,8 @@ TEST(ThreadPoolTest, SubmitAndGetResult) {
     EXPECT_EQ(fut.get(), 42);
 }
 
-TEST(ThreadPoolTest, SubmitVoidTask) {
+TEST(ThreadPoolTest, SubmitVoidTask)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     ThreadPool pool(config);
@@ -30,7 +32,8 @@ TEST(ThreadPoolTest, SubmitVoidTask) {
     EXPECT_EQ(counter.load(), 1);
 }
 
-TEST(ThreadPoolTest, SubmitMultipleTasks) {
+TEST(ThreadPoolTest, SubmitMultipleTasks)
+{
     ThreadPoolConfig config;
     config.core_threads = 4;
     ThreadPool pool(config);
@@ -39,13 +42,14 @@ TEST(ThreadPoolTest, SubmitMultipleTasks) {
     std::atomic<int> counter{0};
     std::vector<OneshotFuture<void>> futures;
 
-    for (int i = 0; i < N; ++i) {
-        futures.push_back(pool.submit([&counter] {
-            counter.fetch_add(1, std::memory_order_relaxed);
-        }));
+    for (int i = 0; i < N; ++i)
+    {
+        futures.push_back(
+            pool.submit([&counter] { counter.fetch_add(1, std::memory_order_relaxed); }));
     }
 
-    for (auto& f : futures) f.get();
+    for (auto& f : futures)
+        f.get();
     EXPECT_EQ(counter.load(), N);
 }
 
@@ -53,7 +57,8 @@ TEST(ThreadPoolTest, SubmitMultipleTasks) {
 // 优先级调度
 // ============================================================
 
-TEST(ThreadPoolTest, PriorityOrderSingleWorker) {
+TEST(ThreadPoolTest, PriorityOrderSingleWorker)
+{
     ThreadPoolConfig config;
     config.core_threads = 1;
     config.enable_work_stealing = false;
@@ -96,7 +101,8 @@ TEST(ThreadPoolTest, PriorityOrderSingleWorker) {
 // 防饥饿：持续高优任务不会饿死低优
 // ============================================================
 
-TEST(ThreadPoolTest, StarvationPrevention) {
+TEST(ThreadPoolTest, StarvationPrevention)
+{
     ThreadPoolConfig config;
     config.core_threads = 1;
     config.enable_work_stealing = false;
@@ -108,25 +114,25 @@ TEST(ThreadPoolTest, StarvationPrevention) {
 
     // 后台持续提交高优任务（fire-and-forget，不需要 future）
     std::thread producer([&] {
-        while (!stop.load(std::memory_order_acquire)) {
-            static_cast<void>(pool.submit_with_priority(Priority::High, [&] {
-                high_count.fetch_add(1, std::memory_order_relaxed);
-            }));
+        while (!stop.load(std::memory_order_acquire))
+        {
+            static_cast<void>(pool.submit_with_priority(
+                Priority::High, [&] { high_count.fetch_add(1, std::memory_order_relaxed); }));
             std::this_thread::sleep_for(std::chrono::microseconds(100));
         }
     });
 
     // 提交几个低优任务
-    for (int i = 0; i < 3; ++i) {
-        static_cast<void>(pool.submit_with_priority(Priority::Low, [&] {
-            low_executed.fetch_add(1, std::memory_order_relaxed);
-        }));
+    for (int i = 0; i < 3; ++i)
+    {
+        static_cast<void>(pool.submit_with_priority(
+            Priority::Low, [&] { low_executed.fetch_add(1, std::memory_order_relaxed); }));
     }
 
     // 等待低优任务执行（防饥饿保证每 10 个高优后检查一次低优）
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-    while (low_executed.load() < 3 &&
-           std::chrono::steady_clock::now() < deadline) {
+    while (low_executed.load() < 3 && std::chrono::steady_clock::now() < deadline)
+    {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
@@ -142,7 +148,8 @@ TEST(ThreadPoolTest, StarvationPrevention) {
 // 延迟任务
 // ============================================================
 
-TEST(ThreadPoolTest, DelayedTaskExecutedAfterDelay) {
+TEST(ThreadPoolTest, DelayedTaskExecutedAfterDelay)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     ThreadPool pool(config);
@@ -150,14 +157,12 @@ TEST(ThreadPoolTest, DelayedTaskExecutedAfterDelay) {
     std::atomic<int> value{0};
     auto start = std::chrono::steady_clock::now();
 
-    auto fut = pool.submit_delayed(std::chrono::milliseconds(200), [&] {
-        value.store(1, std::memory_order_release);
-    });
+    auto fut = pool.submit_delayed(std::chrono::milliseconds(200),
+                                   [&] { value.store(1, std::memory_order_release); });
 
     // 100ms 时应该还未执行
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    EXPECT_EQ(value.load(std::memory_order_acquire), 0)
-        << "Delayed task executed too early";
+    EXPECT_EQ(value.load(std::memory_order_acquire), 0) << "Delayed task executed too early";
 
     fut.get();
     auto elapsed = std::chrono::steady_clock::now() - start;
@@ -166,15 +171,15 @@ TEST(ThreadPoolTest, DelayedTaskExecutedAfterDelay) {
         << "Delayed task executed before delay expired";
 }
 
-TEST(ThreadPoolTest, DelayedTaskWithPriority) {
+TEST(ThreadPoolTest, DelayedTaskWithPriority)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     ThreadPool pool(config);
 
     std::atomic<int> value{0};
-    auto fut = pool.submit_delayed(std::chrono::milliseconds(100), [&] {
-        value.store(42, std::memory_order_release);
-    });
+    auto fut = pool.submit_delayed(std::chrono::milliseconds(100),
+                                   [&] { value.store(42, std::memory_order_release); });
 
     fut.get();
     EXPECT_EQ(value.load(), 42);
@@ -184,7 +189,8 @@ TEST(ThreadPoolTest, DelayedTaskWithPriority) {
 // 优雅停止 vs 快速停止
 // ============================================================
 
-TEST(ThreadPoolTest, GracefulShutdownCompletesAllTasks) {
+TEST(ThreadPoolTest, GracefulShutdownCompletesAllTasks)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     config.queue_capacity = 1024;
@@ -193,17 +199,18 @@ TEST(ThreadPoolTest, GracefulShutdownCompletesAllTasks) {
     std::atomic<int> counter{0};
     {
         ThreadPool pool(config);
-        for (int i = 0; i < N; ++i) {
-            static_cast<void>(pool.submit([&counter] {
-                counter.fetch_add(1, std::memory_order_relaxed);
-            }));
+        for (int i = 0; i < N; ++i)
+        {
+            static_cast<void>(
+                pool.submit([&counter] { counter.fetch_add(1, std::memory_order_relaxed); }));
         }
         pool.shutdown();
     }
     EXPECT_EQ(counter.load(), N);
 }
 
-TEST(ThreadPoolTest, FastShutdownMayDiscardTasks) {
+TEST(ThreadPoolTest, FastShutdownMayDiscardTasks)
+{
     ThreadPoolConfig config;
     config.core_threads = 1;
     config.queue_capacity = 256;
@@ -212,30 +219,33 @@ TEST(ThreadPoolTest, FastShutdownMayDiscardTasks) {
     {
         ThreadPool pool(config);
         // 提交大量任务使队列饱和
-        for (int i = 0; i < 1000; ++i) {
-            try {
+        for (int i = 0; i < 1000; ++i)
+        {
+            try
+            {
                 static_cast<void>(pool.submit([&counter] {
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                     counter.fetch_add(1, std::memory_order_relaxed);
                 }));
-            } catch (const std::runtime_error&) {
+            }
+            catch (const std::runtime_error&)
+            {
                 break;  // 队列满
             }
         }
         pool.shutdown_now();
     }
     // 快速停止后，必然有任务被丢弃
-    EXPECT_LT(counter.load(), 1000)
-        << "Fast shutdown should discard pending tasks";
-    EXPECT_GT(counter.load(), 0)
-        << "Some tasks should have executed before shutdown";
+    EXPECT_LT(counter.load(), 1000) << "Fast shutdown should discard pending tasks";
+    EXPECT_GT(counter.load(), 0) << "Some tasks should have executed before shutdown";
 }
 
 // ============================================================
 // 多 worker 并发
 // ============================================================
 
-TEST(ThreadPoolTest, MultipleWorkersParallelExecution) {
+TEST(ThreadPoolTest, MultipleWorkersParallelExecution)
+{
     ThreadPoolConfig config;
     config.core_threads = 4;
     ThreadPool pool(config);
@@ -244,7 +254,8 @@ TEST(ThreadPoolTest, MultipleWorkersParallelExecution) {
     std::atomic<int> counter{0};
 
     auto start = std::chrono::steady_clock::now();
-    for (int i = 0; i < N; ++i) {
+    for (int i = 0; i < N; ++i)
+    {
         static_cast<void>(pool.submit([&counter] {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
             counter.fetch_add(1, std::memory_order_relaxed);
@@ -253,7 +264,8 @@ TEST(ThreadPoolTest, MultipleWorkersParallelExecution) {
 
     // 等待所有任务完成（轮询 counter）
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (counter.load() < N && std::chrono::steady_clock::now() < deadline) {
+    while (counter.load() < N && std::chrono::steady_clock::now() < deadline)
+    {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     auto elapsed = std::chrono::steady_clock::now() - start;
@@ -270,7 +282,8 @@ TEST(ThreadPoolTest, MultipleWorkersParallelExecution) {
 // 提交后手动获取异常
 // ============================================================
 
-TEST(ThreadPoolTest, SubmitThrowsWhenNotRunning) {
+TEST(ThreadPoolTest, SubmitThrowsWhenNotRunning)
+{
     ThreadPoolConfig config;
     ThreadPool pool(config);
     pool.shutdown();
@@ -278,7 +291,8 @@ TEST(ThreadPoolTest, SubmitThrowsWhenNotRunning) {
     EXPECT_THROW(pool.submit([] {}), std::runtime_error);
 }
 
-TEST(ThreadPoolTest, ExceptionPropagatedToFuture) {
+TEST(ThreadPoolTest, ExceptionPropagatedToFuture)
+{
     ThreadPoolConfig config;
     config.core_threads = 1;
     ThreadPool pool(config);
@@ -295,7 +309,8 @@ TEST(ThreadPoolTest, ExceptionPropagatedToFuture) {
 // 任务数量较多时仍然正确
 // ============================================================
 
-TEST(ThreadPoolTest, HighVolumeSubmissions) {
+TEST(ThreadPoolTest, HighVolumeSubmissions)
+{
     ThreadPoolConfig config;
     config.core_threads = 8;
     config.queue_capacity = 4096;
@@ -304,12 +319,15 @@ TEST(ThreadPoolTest, HighVolumeSubmissions) {
     constexpr int N = 5000;
     std::atomic<int> sum{0};
 
-    for (int i = 0; i < N; ++i) {
-        try {
-            static_cast<void>(pool.submit([&sum, i] {
-                sum.fetch_add(i, std::memory_order_relaxed);
-            }));
-        } catch (const std::runtime_error&) {
+    for (int i = 0; i < N; ++i)
+    {
+        try
+        {
+            static_cast<void>(
+                pool.submit([&sum, i] { sum.fetch_add(i, std::memory_order_relaxed); }));
+        }
+        catch (const std::runtime_error&)
+        {
             // 队列满时重试
             std::this_thread::yield();
             --i;
@@ -326,7 +344,8 @@ TEST(ThreadPoolTest, HighVolumeSubmissions) {
 // 统计
 // ============================================================
 
-TEST(ThreadPoolTest, StatsReflectCompletedTasks) {
+TEST(ThreadPoolTest, StatsReflectCompletedTasks)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     ThreadPool pool(config);
@@ -336,7 +355,8 @@ TEST(ThreadPoolTest, StatsReflectCompletedTasks) {
     EXPECT_EQ(stats_before.total_completed, 0u);
 
     constexpr int N = 50;
-    for (int i = 0; i < N; ++i) {
+    for (int i = 0; i < N; ++i)
+    {
         pool.submit([] {}).get();
     }
 
@@ -349,7 +369,8 @@ TEST(ThreadPoolTest, StatsReflectCompletedTasks) {
 // 批量提交
 // ============================================================
 
-TEST(ThreadPoolTest, SubmitBatchBasic) {
+TEST(ThreadPoolTest, SubmitBatchBasic)
+{
     ThreadPoolConfig config;
     config.core_threads = 4;
     config.queue_capacity = 4096;
@@ -360,17 +381,17 @@ TEST(ThreadPoolTest, SubmitBatchBasic) {
 
     std::vector<std::function<void()>> tasks;
     tasks.reserve(N);
-    for (int i = 0; i < N; ++i) {
-        tasks.emplace_back([&counter] {
-            counter.fetch_add(1, std::memory_order_relaxed);
-        });
+    for (int i = 0; i < N; ++i)
+    {
+        tasks.emplace_back([&counter] { counter.fetch_add(1, std::memory_order_relaxed); });
     }
 
     pool.submit_batch(tasks.begin(), tasks.end());
 
     // 等待完成
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (counter.load() < N && std::chrono::steady_clock::now() < deadline) {
+    while (counter.load() < N && std::chrono::steady_clock::now() < deadline)
+    {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
@@ -386,7 +407,8 @@ TEST(ThreadPoolTest, SubmitBatchBasic) {
 // 工作线程内提交子任务（enqueue_task 无锁路径）
 // ============================================================
 
-TEST(ThreadPoolTest, EnqueueTaskFromWorker) {
+TEST(ThreadPoolTest, EnqueueTaskFromWorker)
+{
     ThreadPoolConfig config;
     config.core_threads = 2;
     config.queue_capacity = 4096;
@@ -398,16 +420,16 @@ TEST(ThreadPoolTest, EnqueueTaskFromWorker) {
     auto fut = pool.submit([&pool, &sub_count] {
         // 在 worker 线程内，enqueue_task 通过 TLS 无锁定位当前 worker
         uint64_t id = 1;
-        pool.enqueue_task(Task(id, [&sub_count] {
-            sub_count.fetch_add(1, std::memory_order_relaxed);
-        }));
+        pool.enqueue_task(
+            Task(id, [&sub_count] { sub_count.fetch_add(1, std::memory_order_relaxed); }));
     });
 
     fut.get();
 
     // 等待子任务也被执行
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (sub_count.load() < 1 && std::chrono::steady_clock::now() < deadline) {
+    while (sub_count.load() < 1 && std::chrono::steady_clock::now() < deadline)
+    {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 

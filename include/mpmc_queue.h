@@ -14,7 +14,8 @@
 /// "数据就绪标志"和"ABA 防护"三重角色。
 ///
 /// 接口与锁版本完全兼容，调用方无需改动。
-class MPMCQueue {
+class MPMCQueue
+{
 public:
     /// @param capacity 期望容量，构造时向上取整到 2 的幂
     explicit MPMCQueue(size_t capacity = 1024);
@@ -47,7 +48,8 @@ public:
 private:
     // 每个槽位的结构：sequence 原子 + 任务数据
     // alignas 避免相邻 slot 的 false sharing
-    struct alignas(64) Slot {
+    struct alignas(64) Slot
+    {
         std::atomic<size_t> sequence{0};
         Task data;
 
@@ -60,7 +62,8 @@ private:
             , data(std::move(other.data))
         {}
 
-        Slot& operator=(Slot&& other) noexcept {
+        Slot& operator=(Slot&& other) noexcept
+        {
             sequence.store(other.sequence.load(std::memory_order_relaxed),
                            std::memory_order_relaxed);
             data = std::move(other.data);
@@ -75,7 +78,7 @@ private:
     alignas(64) std::atomic<size_t> head_{0};
     alignas(64) std::atomic<size_t> tail_{0};
 
-    size_t capacity_;   // buffer 大小，= 2^n
-    size_t mask_;       // capacity_ - 1
+    size_t capacity_;  // buffer 大小，= 2^n
+    size_t mask_;      // capacity_ - 1
     std::vector<Slot> buffer_;
 };

@@ -1,14 +1,14 @@
 #pragma once
 
 #include "event_count.h"
+#include "mpmc_queue.h"
 #include "oneshot_promise.h"
 #include "task.h"
 #include "thread_pool_config.h"
 #include "thread_pool_stats.h"
-#include "mpmc_queue.h"
+#include "time_wheel.h"
 #include "work_stealing_queue.h"
 #include "worker_thread.h"
-#include "time_wheel.h"
 
 #include <atomic>
 #include <chrono>
@@ -49,7 +49,8 @@
 ///   // 延迟任务
 ///   pool.submit_delayed(std::chrono::seconds(1), []{ ... });
 /// @endcode
-class ThreadPool {
+class ThreadPool
+{
 public:
     /// 使用配置构造线程池，自动创建工作线程并启动。
     explicit ThreadPool(const ThreadPoolConfig& config);
@@ -72,12 +73,13 @@ public:
     /// @return OneshotFuture，调用方可阻塞等待结果
     /// @throws std::runtime_error 如果线程池未运行或队列满
     template <typename F, typename... Args>
-    [[nodiscard]] auto submit(F&& func, Args&&... args)
-        -> OneshotFuture<std::invoke_result_t<F, Args...>>
+    [[nodiscard]] auto submit(F&& func,
+                              Args&&... args) -> OneshotFuture<std::invoke_result_t<F, Args...>>
     {
         using R = std::invoke_result_t<F, Args...>;
 
-        if (!running_.load(std::memory_order_acquire)) {
+        if (!running_.load(std::memory_order_acquire))
+        {
             throw std::runtime_error("ThreadPool is not running");
         }
 
@@ -85,17 +87,22 @@ public:
         OneshotPromise<R> promise;
         auto future = promise.get_future();
 
-        auto callable = [promise = std::move(promise),
-                         func = std::forward<F>(func),
-                         ...args = std::forward<Args>(args)]() mutable {
-            try {
-                if constexpr (std::is_void_v<R>) {
+        auto callable = [promise = std::move(promise), func = std::forward<F>(func),
+                         ... args = std::forward<Args>(args)]() mutable {
+            try
+            {
+                if constexpr (std::is_void_v<R>)
+                {
                     func(std::forward<Args>(args)...);
                     promise.set_value();
-                } else {
+                }
+                else
+                {
                     promise.set_value(func(std::forward<Args>(args)...));
                 }
-            } catch (...) {
+            }
+            catch (...)
+            {
                 promise.set_exception(std::current_exception());
             }
         };
@@ -107,7 +114,8 @@ public:
         // WorkStealingQueue 为 Chase-Lev SPSC 队列，push 只能由 owner 单生产者调用。
         // 外部线程与 worker 线程（distribute_batch）并发 push 会导致 tail_ 竞争。
         // Worker 在 fetch_task() 中批量从全局队列拉取并按优先级分发到本地队列。
-        if (!enqueue_global(std::move(task))) {
+        if (!enqueue_global(std::move(task)))
+        {
             total_rejected_++;
             throw std::runtime_error("Task queue is full");
         }
@@ -116,7 +124,8 @@ public:
         // 只在队列较空时唤醒 worker（刚入队后 size∈[1,notify_threshold]），
         // 队列已有积压时 worker 必然在忙，无需 syscall。
         // workers 用 100µs 定时等，极偶尔漏唤醒最多多等 100µs。
-        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
+        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold)
+        {
             total_notifications_++;
             event_.notify_one();
         }
@@ -136,24 +145,30 @@ public:
     {
         using R = std::invoke_result_t<F, Args...>;
 
-        if (!running_.load(std::memory_order_acquire)) {
+        if (!running_.load(std::memory_order_acquire))
+        {
             throw std::runtime_error("ThreadPool is not running");
         }
 
         OneshotPromise<R> promise;
         auto future = promise.get_future();
 
-        auto callable = [promise = std::move(promise),
-                         func = std::forward<F>(func),
-                         ...args = std::forward<Args>(args)]() mutable {
-            try {
-                if constexpr (std::is_void_v<R>) {
+        auto callable = [promise = std::move(promise), func = std::forward<F>(func),
+                         ... args = std::forward<Args>(args)]() mutable {
+            try
+            {
+                if constexpr (std::is_void_v<R>)
+                {
                     func(std::forward<Args>(args)...);
                     promise.set_value();
-                } else {
+                }
+                else
+                {
                     promise.set_value(func(std::forward<Args>(args)...));
                 }
-            } catch (...) {
+            }
+            catch (...)
+            {
                 promise.set_exception(std::current_exception());
             }
         };
@@ -162,13 +177,15 @@ public:
         Task task(id, std::move(callable), priority);
 
         // 直接入全局队列（原因同 submit()，避免 SPSC 多生产者竞争）
-        if (!enqueue_global(std::move(task))) {
+        if (!enqueue_global(std::move(task)))
+        {
             total_rejected_++;
             throw std::runtime_error("Task queue is full");
         }
 
         total_submitted_++;
-        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
+        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold)
+        {
             total_notifications_++;
             event_.notify_one();
         }
@@ -183,30 +200,35 @@ public:
     /// @param args  参数
     /// @return OneshotFuture
     template <typename F, typename... Args>
-    [[nodiscard]] auto submit_delayed(std::chrono::milliseconds delay,
-                                      F&& func, Args&&... args)
+    [[nodiscard]] auto submit_delayed(std::chrono::milliseconds delay, F&& func, Args&&... args)
         -> OneshotFuture<std::invoke_result_t<F, Args...>>
     {
         using R = std::invoke_result_t<F, Args...>;
 
-        if (!running_.load(std::memory_order_acquire)) {
+        if (!running_.load(std::memory_order_acquire))
+        {
             throw std::runtime_error("ThreadPool is not running");
         }
 
         OneshotPromise<R> promise;
         auto future = promise.get_future();
 
-        auto callable = [promise = std::move(promise),
-                         func = std::forward<F>(func),
-                         ...args = std::forward<Args>(args)]() mutable {
-            try {
-                if constexpr (std::is_void_v<R>) {
+        auto callable = [promise = std::move(promise), func = std::forward<F>(func),
+                         ... args = std::forward<Args>(args)]() mutable {
+            try
+            {
+                if constexpr (std::is_void_v<R>)
+                {
                     func(std::forward<Args>(args)...);
                     promise.set_value();
-                } else {
+                }
+                else
+                {
                     promise.set_value(func(std::forward<Args>(args)...));
                 }
-            } catch (...) {
+            }
+            catch (...)
+            {
                 promise.set_exception(std::current_exception());
             }
         };
@@ -229,21 +251,27 @@ public:
     /// @param last       结束迭代器
     /// @throws std::runtime_error 如果线程池未运行或队列满
     template <typename Iterator>
-    void submit_batch(Iterator first, Iterator last) {
-        static_assert(std::is_invocable_r_v<void, decltype(*first)>,
+    void submit_batch(Iterator first, Iterator last)
+    {
+        static_assert(
+            std::is_invocable_r_v<void, decltype(*first)>,
             "submit_batch: iterator must dereference to a callable with signature void()");
 
-        if (!running_.load(std::memory_order_acquire)) {
+        if (!running_.load(std::memory_order_acquire))
+        {
             throw std::runtime_error("ThreadPool is not running");
         }
 
         size_t count = 0;
-        for (auto it = first; it != last; ++it) {
+        for (auto it = first; it != last; ++it)
+        {
             uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
             Task task(id, *it);
 
-            if (!global_queue_.enqueue(std::move(task))) {
-                if (!enqueue_global(std::move(task))) {
+            if (!global_queue_.enqueue(std::move(task)))
+            {
+                if (!enqueue_global(std::move(task)))
+                {
                     total_rejected_++;
                     total_submitted_ += count;
                     throw std::runtime_error("Task queue is full");
@@ -255,7 +283,8 @@ public:
         total_submitted_ += count;
         total_batch_submissions_++;
 
-        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold) {
+        if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold)
+        {
             total_notifications_++;
             event_.notify_one();
         }
@@ -292,21 +321,21 @@ private:
     bool enqueue_global(Task task);
 
     // ---- 弹性扩缩 ----
-    void start_monitor();       // 启动监控线程
-    void monitor_loop();        // 监控线程主循环：周期性检查负载和空闲
-    void try_scale_up();        // 尝试扩容（全局队列利用率 ≥ 75% 时）
-    void try_scale_down();      // 尝试缩容（非核心线程空闲超时时）
-    void add_worker();          // 创建或复用工作线程
+    void start_monitor();   // 启动监控线程
+    void monitor_loop();    // 监控线程主循环：周期性检查负载和空闲
+    void try_scale_up();    // 尝试扩容（全局队列利用率 ≥ 75% 时）
+    void try_scale_down();  // 尝试缩容（非核心线程空闲超时时）
+    void add_worker();      // 创建或复用工作线程
 
     // ---- Worker 停止辅助 ----
-    void stop_all_workers(bool drain);    // 停止所有 worker：设标志 → notify_all → join
+    void stop_all_workers(bool drain);  // 停止所有 worker：设标志 → notify_all → join
     void stop_one_worker(WorkerThread* worker, bool drain);  // 停止单个 worker
 
     ThreadPoolConfig config_;
     MPMCQueue global_queue_;
 
-    std::vector<std::unique_ptr<WorkerThread>> workers_;    // 工作线程列表（持有所有权）
-    std::vector<WorkerThread*> worker_ptrs_;                 // 裸指针列表，供窃取查找
+    std::vector<std::unique_ptr<WorkerThread>> workers_;  // 工作线程列表（持有所有权）
+    std::vector<WorkerThread*> worker_ptrs_;              // 裸指针列表，供窃取查找
 
     // ---- 时间轮 ----
     TimeWheel time_wheel_;  // 延迟任务调度器（到期回调将任务推入 global_queue_ + notify）
@@ -315,8 +344,8 @@ private:
     std::atomic<bool> running_{false};
 
     // ---- 弹性扩缩 ----
-    std::thread monitor_thread_;                  // 监控线程
-    mutable std::mutex workers_mtx_;              // 保护 workers_/worker_ptrs_ 并发追加与遍历
+    std::thread monitor_thread_;      // 监控线程
+    mutable std::mutex workers_mtx_;  // 保护 workers_/worker_ptrs_ 并发追加与遍历
     std::chrono::steady_clock::time_point last_scale_time_{};  // 上次扩缩时间（冷却用）
 
     // ---- 统计计数器 ----

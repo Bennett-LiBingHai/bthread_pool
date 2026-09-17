@@ -5,20 +5,20 @@
 #include <cstdint>
 
 #ifndef EC_USE_FUTEX
-  #if defined(__linux__)
-    #define EC_USE_FUTEX 1
-  #endif
+    #if defined(__linux__)
+        #define EC_USE_FUTEX 1
+    #endif
 #endif
 
 #ifndef EC_USE_WAITONADDRESS
-  #if defined(_WIN32)
-    #define EC_USE_WAITONADDRESS 1
-  #endif
+    #if defined(_WIN32)
+        #define EC_USE_WAITONADDRESS 1
+    #endif
 #endif
 
 #if !defined(EC_USE_FUTEX) && !defined(EC_USE_WAITONADDRESS)
-  #include <condition_variable>
-  #include <mutex>
+    #include <condition_variable>
+    #include <mutex>
 #endif
 
 /// 事件计数器（Event Count），用于无锁队列的等待/唤醒。
@@ -35,7 +35,8 @@
 /// - Linux:   futex (FUTEX_WAIT_PRIVATE / FUTEX_WAKE_PRIVATE)
 /// - Windows: WaitOnAddress / WakeByAddressSingle
 /// - 其他:    condition_variable + mutex 兜底（src/event_count.cpp）
-class EventCount {
+class EventCount
+{
 public:
     EventCount() = default;
 
@@ -45,9 +46,7 @@ public:
     EventCount& operator=(EventCount&&) = delete;
 
     /// 捕获当前代数，供后续 wait/wait_for 比对
-    uint32_t prepare_wait() const noexcept {
-        return count_.load(std::memory_order_acquire);
-    }
+    uint32_t prepare_wait() const noexcept { return count_.load(std::memory_order_acquire); }
 
     /// 唤醒一个等待者
     void notify_one() noexcept;
@@ -60,14 +59,12 @@ public:
 
     /// 阻塞直到代数变化或超时
     /// @return true 代数已变，false 超时
-    bool wait_for(uint32_t expected,
-                  std::chrono::microseconds timeout) noexcept;
+    bool wait_for(uint32_t expected, std::chrono::microseconds timeout) noexcept;
 
 private:
     void wake_one() noexcept;
     void wake_all() noexcept;
-    bool wait_internal(uint32_t expected,
-                       std::chrono::microseconds* timeout) noexcept;
+    bool wait_internal(uint32_t expected, std::chrono::microseconds* timeout) noexcept;
 
     // uint32_t：兼容 Linux futex（要求 32 位操作数）和 Win32 WaitOnAddress
     alignas(64) std::atomic<uint32_t> count_{0};

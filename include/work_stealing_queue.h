@@ -18,7 +18,8 @@
 ///
 /// head 和 tail 单调递增，通过 & mask_ 映射到环形 buffer，
 /// 容量必须为 2 的幂。
-class WorkStealingQueue {
+class WorkStealingQueue
+{
 public:
     /// @param capacity 期望容量，构造时向上取整到 2 的幂
     explicit WorkStealingQueue(size_t capacity);
@@ -58,7 +59,7 @@ private:
     alignas(64) std::atomic<size_t> head_{0};
     alignas(64) std::atomic<size_t> tail_{0};
 
-    size_t capacity_;   // buffer 大小 = 2^n，最小 2；有效容量 = capacity_ - 1
-    size_t mask_;       // capacity_ - 1，用于 & 运算取模
+    size_t capacity_;  // buffer 大小 = 2^n，最小 2；有效容量 = capacity_ - 1
+    size_t mask_;      // capacity_ - 1，用于 & 运算取模
     std::vector<Task> buffer_;
 };

@@ -3,7 +3,8 @@
 #include <cstdint>
 
 /// 线程池运行时统计信息快照
-struct ThreadPoolStats {
+struct ThreadPoolStats
+{
     /// 已提交任务总数
     uint64_t total_submitted = 0;
 

@@ -15,7 +15,8 @@
 ///
 /// 到期任务通过回调推入全局队列，tick 线程不直接执行任务，
 /// 避免持锁执行导致死锁或延迟放大。
-class TimeWheel {
+class TimeWheel
+{
 public:
     /// 到期任务回调类型：由调用方决定如何入队
     using TaskSink = std::function<void(Task)>;
@@ -53,8 +54,8 @@ private:
     size_t slot_count_;
     size_t tick_ms_;
     size_t current_slot_{0};
-    std::vector<std::list<Task>> slots_;   // 每个槽位是 Task 链表
-    TaskSink sink_;                         // 到期回调
+    std::vector<std::list<Task>> slots_;  // 每个槽位是 Task 链表
+    TaskSink sink_;                       // 到期回调
     std::thread tick_thread_;
     std::atomic<bool> running_{false};
     std::mutex mtx_;

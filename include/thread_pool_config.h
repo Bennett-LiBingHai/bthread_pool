@@ -6,7 +6,8 @@
 #include <thread>
 
 /// 线程池配置结构体
-struct ThreadPoolConfig {
+struct ThreadPoolConfig
+{
     /// 核心线程数（默认留一个核给主线程、时间轮和监控线程；配合其他项目使用时建议按需调小）
     size_t core_threads = std::max(1u, std::thread::hardware_concurrency() - 1);
 
