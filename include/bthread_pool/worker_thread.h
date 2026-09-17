@@ -1,16 +1,18 @@
 #pragma once
 
-#include "cpu_relax.h"
-#include "mpmc_queue.h"
-#include "task.h"
-#include "thread_pool_config.h"
-#include "work_stealing_queue.h"
+#include "bthread_pool/cpu_relax.h"
+#include "bthread_pool/mpmc_queue.h"
+#include "bthread_pool/task.h"
+#include "bthread_pool/thread_pool_config.h"
+#include "bthread_pool/work_stealing_queue.h"
 
 #include <atomic>
 #include <optional>
 #include <thread>
 #include <vector>
 
+namespace BThreadPool
+{
 class EventCount;
 
 /// 工作线程，每个线程持有三个优先级 WorkStealingQueue（高/普通/低），
@@ -157,3 +159,5 @@ private:
 
     static thread_local WorkerThread* tls_current_worker_;  // 当前线程对应的 worker（无锁查找）
 };
+
+}  // namespace BThreadPool

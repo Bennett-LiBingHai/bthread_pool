@@ -1,7 +1,9 @@
-#include "mpmc_queue.h"
+#include "bthread_pool/mpmc_queue.h"
 #include <gtest/gtest.h>
 #include <thread>
 #include <vector>
+
+using namespace BThreadPool;
 
 // ============================================================
 // 单线程 入队/出队

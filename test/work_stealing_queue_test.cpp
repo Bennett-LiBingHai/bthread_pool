@@ -1,8 +1,10 @@
-#include "work_stealing_queue.h"
+#include "bthread_pool/work_stealing_queue.h"
 #include <atomic>
 #include <chrono>
 #include <gtest/gtest.h>
 #include <thread>
+
+using namespace BThreadPool;
 
 // ============================================================
 // 单线程 push / pop（owner 端 LIFO）

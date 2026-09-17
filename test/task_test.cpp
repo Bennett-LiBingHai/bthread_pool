@@ -1,6 +1,8 @@
-#include "task.h"
+#include "bthread_pool/task.h"
 #include <gtest/gtest.h>
 #include <stdexcept>
+
+using namespace BThreadPool;
 
 // ============================================================
 // 构造与执行

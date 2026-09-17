@@ -1,7 +1,9 @@
-#include "task.h"
+#include "bthread_pool/task.h"
 #include <exception>
 #include <iostream>
 
+namespace BThreadPool
+{
 /// 执行任务：通过虚调用 invoke()，内部捕获所有异常
 void Task::operator()()
 {
@@ -24,3 +26,5 @@ void Task::operator()()
         std::cerr << "Task::operator() unknown exception, task_id=" << task_id_ << std::endl;
     }
 }
+
+}  // namespace BThreadPool

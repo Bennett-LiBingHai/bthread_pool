@@ -1,6 +1,6 @@
 #pragma once
 
-#include "event_count.h"
+#include "bthread_pool/event_count.h"
 
 #include <atomic>
 #include <cstddef>
@@ -9,6 +9,8 @@
 #include <type_traits>
 #include <utility>
 
+namespace BThreadPool
+{
 // ============================================================
 // OneshotPromise — 自定义 std::promise / std::future 替代
 //
@@ -282,3 +284,5 @@ public:
 private:
     std::shared_ptr<SharedState<void>> state_;
 };
+
+}  // namespace BThreadPool

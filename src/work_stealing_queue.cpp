@@ -1,5 +1,7 @@
-#include "work_stealing_queue.h"
+#include "bthread_pool/work_stealing_queue.h"
 
+namespace BThreadPool
+{
 WorkStealingQueue::WorkStealingQueue(size_t capacity)
 {
     // 向上取整到 2 的幂，最小 2（容量为 1 时无法避免 push/steal 绕回竞争）
@@ -122,3 +124,5 @@ bool WorkStealingQueue::empty() const noexcept
 {
     return size() == 0;
 }
+
+}  // namespace BThreadPool

@@ -1,12 +1,14 @@
 #pragma once
 
-#include "task.h"
+#include "bthread_pool/task.h"
 
 #include <atomic>
 #include <cstddef>
 #include <optional>
 #include <vector>
 
+namespace BThreadPool
+{
 /// 全局多生产者多消费者无锁队列。
 ///
 /// 基于 Dmitry Vyukov 的 bounded MPMC queue 算法：
@@ -83,3 +85,5 @@ private:
     size_t mask_;      // capacity_ - 1
     std::vector<Slot> buffer_;
 };
+
+}  // namespace BThreadPool

@@ -36,9 +36,11 @@ repos:
     hooks:
       - id: clang-format
         name: clang-format
-        description: 按 .clang-format 重新格式化 C++ 源码
+        description: 按 .clang-format 重新格式化 C++ 源码与头文件
         language: python
         additional_dependencies: [clang-format==18.1.8]
         entry: clang-format -i
-        types: [c++]           # 只处理 .cpp；头文件在包含它的 TU 中一并检查
+        # identify 把 .h 归类为 c-header 而不是 c++，用 types 会漏掉头文件；
+        # 本库绝大部分内容都在头文件里，必须显式按后缀匹配。
+        files: \.(h|hpp|hh|c|cc|cpp|cxx)$
         exclude: ^(build|docs)/

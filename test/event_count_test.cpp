@@ -1,9 +1,11 @@
-#include "event_count.h"
+#include "bthread_pool/event_count.h"
 #include <atomic>
 #include <chrono>
 #include <gtest/gtest.h>
 #include <thread>
 #include <vector>
+
+using namespace BThreadPool;
 
 // ============================================================
 // prepare_wait 基础

@@ -1,12 +1,14 @@
 #pragma once
 
-#include "task.h"
+#include "bthread_pool/task.h"
 
 #include <atomic>
 #include <cstddef>
 #include <optional>
 #include <vector>
 
+namespace BThreadPool
+{
 /// 本地工作窃取双端队列，Chase-Lev 无锁 SPSC 实现。
 ///
 /// Owner（本地线程）在 tail 端操作：push 尾插、pop 尾出（LIFO）。
@@ -63,3 +65,5 @@ private:
     size_t mask_;      // capacity_ - 1，用于 & 运算取模
     std::vector<Task> buffer_;
 };
+
+}  // namespace BThreadPool

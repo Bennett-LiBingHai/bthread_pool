@@ -1,6 +1,8 @@
-#include "thread_pool.h"
+#include "bthread_pool/thread_pool.h"
 #include <pthread.h>
 
+namespace BThreadPool
+{
 /// 验证配置参数，不合法时直接抛异常，不做静默修正。
 static void validate_config(const ThreadPoolConfig& cfg)
 {
@@ -339,3 +341,5 @@ void ThreadPool::add_worker()
 
     workers_.back()->start();
 }
+
+}  // namespace BThreadPool

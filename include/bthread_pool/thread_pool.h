@@ -1,14 +1,14 @@
 #pragma once
 
-#include "event_count.h"
-#include "mpmc_queue.h"
-#include "oneshot_promise.h"
-#include "task.h"
-#include "thread_pool_config.h"
-#include "thread_pool_stats.h"
-#include "time_wheel.h"
-#include "work_stealing_queue.h"
-#include "worker_thread.h"
+#include "bthread_pool/event_count.h"
+#include "bthread_pool/mpmc_queue.h"
+#include "bthread_pool/oneshot_promise.h"
+#include "bthread_pool/task.h"
+#include "bthread_pool/thread_pool_config.h"
+#include "bthread_pool/thread_pool_stats.h"
+#include "bthread_pool/time_wheel.h"
+#include "bthread_pool/work_stealing_queue.h"
+#include "bthread_pool/worker_thread.h"
 
 #include <atomic>
 #include <chrono>
@@ -20,6 +20,8 @@
 #include <type_traits>
 #include <vector>
 
+namespace BThreadPool
+{
 /// 线程池主类。
 ///
 /// 核心特性：
@@ -367,3 +369,5 @@ private:
     // ---- 同步原语 ----
     EventCount event_;
 };
+
+}  // namespace BThreadPool

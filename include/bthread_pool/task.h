@@ -1,10 +1,12 @@
 #pragma once
-#include "priority.h"
+#include "bthread_pool/priority.h"
 #include <cstdint>
 #include <functional>
 #include <new>
 #include <type_traits>
 
+namespace BThreadPool
+{
 /// 任务类 — SBO 类型擦除替代 std::function
 ///
 /// 48 字节 SBO buffer 覆盖绝大多数 lambda：
@@ -177,3 +179,5 @@ private:
 static_assert(
     alignof(Task) >= alignof(std::max_align_t),
     "Task alignment must be at least alignof(std::max_align_t) for SBO to work correctly");
+
+}  // namespace BThreadPool

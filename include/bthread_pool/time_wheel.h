@@ -1,6 +1,6 @@
 #pragma once
 
-#include "task.h"
+#include "bthread_pool/task.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+namespace BThreadPool
+{
 /// 单层级时间轮，用于延迟任务调度。
 /// 非单例：每个 ThreadPool 实例持有独立的 TimeWheel。
 ///
@@ -61,3 +63,5 @@ private:
     std::mutex mtx_;
     std::condition_variable cv_;
 };
+
+}  // namespace BThreadPool

@@ -1,10 +1,12 @@
-#include "thread_pool.h"
-#include "thread_pool_config.h"
+#include "bthread_pool/thread_pool.h"
+#include "bthread_pool/thread_pool_config.h"
 #include <atomic>
 #include <chrono>
 #include <gtest/gtest.h>
 #include <thread>
 #include <vector>
+
+using namespace BThreadPool;
 
 // ============================================================
 // 基础 submit
@@ -69,19 +71,28 @@ TEST(ThreadPoolTest, PriorityOrderSingleWorker)
     std::vector<Priority> order;
     std::mutex order_mtx;
 
-    // 先用一个占位任务把唯一的 worker 钉住。
-    // 不钉住的话 worker 可能在 Low 入队之后、High 入队之前就把它取走执行，
-    // order[0] 变成什么完全取决于线程调度时序 —— 普通构建下多数时候碰巧
-    // 能过，sanitizer 拖慢提交路径后则稳定失败。
+    // 先用一个占位任务把唯一的 worker 钉在"正在执行"状态，再提交三个优先级任务。
+    // 必须等 blocker 真的跑起来（blocker_running）才能提交：仅仅把它排进全局队列
+    // 是不够的 —— worker 可能在 Low 入队后、High 入队前的一次 fetch_task 里把
+    // [blocker, Low] 一起批量搬进本地队列，之后 fetch_task 的第 5 步（弹本地低优）
+    // 会先于第 6 步（拉全局队列）执行，Low 就抢在仍留在全局队列的 High 前面跑掉。
+    std::atomic<bool> blocker_running{false};
     std::atomic<bool> release{false};
-    auto blocker = pool.submit([&release] {
+    auto blocker = pool.submit([&blocker_running, &release] {
+        blocker_running.store(true, std::memory_order_release);
         while (!release.load(std::memory_order_acquire))
         {
             std::this_thread::yield();
         }
     });
 
-    // worker 被占住的这段时间里，三个任务一定全部入队完毕
+    // 此刻 worker 正在 blocker 里自旋，不会再碰全局队列，
+    // 于是三个任务必然全部入队完毕后才被一起取出
+    while (!blocker_running.load(std::memory_order_acquire))
+    {
+        std::this_thread::yield();
+    }
+
     auto f_low = pool.submit_with_priority(Priority::Low, [&] {
         std::lock_guard<std::mutex> lock(order_mtx);
         order.push_back(Priority::Low);
@@ -371,6 +382,16 @@ TEST(ThreadPoolTest, StatsReflectCompletedTasks)
     for (int i = 0; i < N; ++i)
     {
         pool.submit([] {}).get();
+    }
+
+    // WorkerThread::run_loop 的顺序是「执行任务体 → 累加 total_completed_」，
+    // 而 future 在任务体内部就已就绪，所以 f.get() 返回时最后一笔计数可能尚未
+    // 落账。这里等统计追上（普通构建下几乎瞬间，sanitizer 下会慢些）。
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (pool.get_stats().total_completed < static_cast<uint64_t>(N) &&
+           std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     auto stats_after = pool.get_stats();

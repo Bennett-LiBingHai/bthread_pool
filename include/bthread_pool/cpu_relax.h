@@ -1,5 +1,4 @@
 #pragma once
-
 /// CPU 自旋提示：自旋等待时让核心进入低功耗状态，并阻止过激的内存序推测
 /// （x86 用 pause，ARM 用 yield，其它平台退化为空实现）。
 ///
@@ -9,6 +8,9 @@
     #include <emmintrin.h>
 #endif
 
+namespace BThreadPool
+{
+
 inline void cpu_relax() noexcept
 {
 #if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
@@ -17,3 +19,5 @@ inline void cpu_relax() noexcept
     __asm__ volatile("yield");
 #endif
 }
+
+}  // namespace BThreadPool

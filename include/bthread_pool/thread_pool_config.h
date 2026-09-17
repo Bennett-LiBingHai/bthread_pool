@@ -1,11 +1,13 @@
 #pragma once
 
-#include "idle_mode.h"
+#include "bthread_pool/idle_mode.h"
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <thread>
 
+namespace BThreadPool
+{
 /// 线程池配置结构体
 struct ThreadPoolConfig
 {
@@ -48,3 +50,5 @@ struct ThreadPoolConfig
     /// 每次 work stealing 最多检查的 peer 数（减少全部遍历的 CAS 开销）
     size_t steal_max_peers = 5;
 };
+
+}  // namespace BThreadPool

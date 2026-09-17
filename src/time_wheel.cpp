@@ -1,6 +1,8 @@
-#include "time_wheel.h"
+#include "bthread_pool/time_wheel.h"
 #include <pthread.h>
 
+namespace BThreadPool
+{
 TimeWheel::TimeWheel(size_t slot_count, size_t tick_ms, TaskSink sink)
     : slot_count_{slot_count}
     , tick_ms_{tick_ms}
@@ -98,3 +100,5 @@ void TimeWheel::tick_loop()
         }
     }
 }
+
+}  // namespace BThreadPool

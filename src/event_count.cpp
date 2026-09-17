@@ -1,6 +1,18 @@
-#include "event_count.h"
+#include "bthread_pool/event_count.h"
 #include <climits>
 
+// 平台实现所需的系统头。必须放在 namespace 之外 —— 包进 BThreadPool 会把
+// 系统头里的声明一并拽进命名空间。这些宏由 event_count.h 自动探测后定义。
+#if defined(EC_USE_FUTEX)
+    #include <linux/futex.h>
+    #include <sys/syscall.h>
+    #include <unistd.h>
+#elif defined(EC_USE_WAITONADDRESS)
+    #include <windows.h>
+#endif
+
+namespace BThreadPool
+{
 // ============================================================
 // 通用入口（调用平台相关的内部实现）
 // ============================================================
@@ -37,10 +49,6 @@ bool EventCount::wait_for(uint32_t expected, std::chrono::microseconds timeout) 
 
 #if defined(EC_USE_FUTEX)
 // ==================== Linux futex ====================
-
-    #include <linux/futex.h>
-    #include <sys/syscall.h>
-    #include <unistd.h>
 
 void EventCount::wake_one() noexcept
 {
@@ -88,8 +96,6 @@ bool EventCount::wait_internal(uint32_t expected, std::chrono::microseconds* tim
 
 #elif defined(EC_USE_WAITONADDRESS)
 // ==================== Windows WaitOnAddress ====================
-
-    #include <windows.h>
 
 void EventCount::wake_one() noexcept
 {
@@ -163,3 +169,5 @@ bool EventCount::wait_internal(uint32_t expected, std::chrono::microseconds* tim
 }
 
 #endif
+
+}  // namespace BThreadPool

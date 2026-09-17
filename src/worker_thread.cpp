@@ -1,8 +1,10 @@
-#include "worker_thread.h"
-#include "event_count.h"
+#include "bthread_pool/worker_thread.h"
+#include "bthread_pool/event_count.h"
 #include <pthread.h>
 #include <string>
 
+namespace BThreadPool
+{
 thread_local WorkerThread* WorkerThread::tls_current_worker_ = nullptr;
 
 WorkerThread::WorkerThread(size_t worker_id, const ThreadPoolConfig& config,
@@ -449,3 +451,5 @@ void WorkerThread::wait_for_work()
     }
     }
 }
+
+}  // namespace BThreadPool

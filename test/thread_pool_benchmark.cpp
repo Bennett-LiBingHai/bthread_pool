@@ -2,8 +2,8 @@
 /// 运行方式：./test_thread_pool_benchmark
 /// 建议在 Release 模式下运行以获得准确结果
 
-#include "thread_pool.h"
-#include "thread_pool_config.h"
+#include "bthread_pool/thread_pool.h"
+#include "bthread_pool/thread_pool_config.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -15,6 +15,8 @@
 #include <sstream>
 #include <thread>
 #include <vector>
+
+using namespace BThreadPool;
 
 using namespace std::chrono;
 

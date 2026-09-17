@@ -1,6 +1,8 @@
-#include "mpmc_queue.h"
-#include "cpu_relax.h"
+#include "bthread_pool/mpmc_queue.h"
+#include "bthread_pool/cpu_relax.h"
 
+namespace BThreadPool
+{
 MPMCQueue::MPMCQueue(size_t capacity)
 {
     // 向上取整到 2 的幂
@@ -163,3 +165,5 @@ size_t MPMCQueue::size() const noexcept
                    static_cast<int64_t>(head_.load(std::memory_order_relaxed));
     return diff < 0 ? 0 : static_cast<size_t>(diff);
 }
+
+}  // namespace BThreadPool

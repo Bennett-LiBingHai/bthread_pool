@@ -4,7 +4,7 @@
 
 ### 1.1 项目定位
 
-面向现代多核 CPU 架构的高性能 C++17 线程池组件。采用**工作窃取（Work-Stealing）调度模型 + 无锁队列 + OneshotPromise + 缓存友好设计**，消除传统单队列互斥锁线程池的竞争瓶颈，适配高吞吐、低延迟、计算密集型场景。
+面向现代多核 CPU 架构的高性能 C++20 线程池组件（`bthread_pool`，命名空间 `BThreadPool`）。采用**工作窃取（Work-Stealing）调度模型 + 无锁队列 + OneshotPromise + 缓存友好设计**，消除传统单队列互斥锁线程池的竞争瓶颈，适配高吞吐、低延迟、计算密集型场景。
 
 ### 1.2 核心设计
 
@@ -381,8 +381,20 @@ public:
 
 ### 5.3 使用示例
 
+库通过 `find_package` 引入，目标是命名空间名 `bthread_pool::bthread_pool`：
+
+```cmake
+find_package(bthread_pool REQUIRED)
+target_link_libraries(your_target PRIVATE bthread_pool::bthread_pool)
+```
+
+头文件装在 `<prefix>/include/bthread_pool/` 下，因此包含写法带目录前缀；
+所有公开类型都在 `BThreadPool` 命名空间内。
+
 ```cpp
-#include "thread_pool.h"
+#include "bthread_pool/thread_pool.h"
+
+using namespace BThreadPool;
 
 int main() {
     ThreadPoolConfig cfg;
@@ -425,7 +437,7 @@ int main() {
 | OneshotPromise | 1 次堆分配 + futex，vs std::promise 2 次 + mutex+condvar | 单线程提交 +45% 吞吐（1.3M→1.9M ops/s） |
 | SBO 任务封装 | 48 字节内联，lambda 零堆分配 | 单任务调度开销降低 40-60% |
 | 缓存行对齐 | head_/tail_/count_ 各占独立 cache line | 多核并发性能提升 30-100% |
-| 非原子统计 | 普通 uint64_t 替代 atomic，消除 LOCK XADD | 多 worker 并发统计零竞争 |
+| 统计计数器 | relaxed 原子累加，代价同普通 `LOCK XADD` 且无数据竞争 | 多 worker 并发统计不丢更新 |
 | notify_threshold 门控 | 队列非空时不 notify，减少无效 syscall | 高负载下 syscall 减少 90%+ |
 | steal_max_peers 限制 | 每轮最多查 5 个 peer，非全部遍历 | 窃取尝试 CAS 开销降低 60%+ |
 | 批量拉取 (batch_size=64) | 一次从全局队列取多个，摊销 MPMC CAS | 全局队列操作次数减少 ~98% |
@@ -451,42 +463,51 @@ int main() {
 ### 7.1 目录结构
 
 ```
-thread_pool/
+bthread_pool/
 ├── include/
-│   ├── thread_pool.h            # 主接口头文件（submit 模板）
-│   ├── thread_pool_config.h     # 配置结构体
-│   ├── thread_pool_stats.h      # 统计信息结构体
-│   ├── task.h                   # SBO 类型擦除 Task
-│   ├── oneshot_promise.h        # OneshotPromise / OneshotFuture
-│   ├── worker_thread.h          # 工作线程
-│   ├── work_stealing_queue.h    # Chase-Lev SPSC 本地队列
-│   ├── mpmc_queue.h             # Dmitry Vyukov MPMC 全局队列
-│   ├── event_count.h            # EventCount (futex) 同步原语
-│   ├── time_wheel.h             # 单层级时间轮
-│   ├── priority.h               # Priority 枚举 (High/Normal/Low)
-│   └── idle_mode.h              # IdleMode 枚举 (LowLatency/Balanced/LowPower)
+│   └── bthread_pool/            # 对外头文件一律带此目录前缀
+│       ├── thread_pool.h        # 主接口头文件（submit 模板）
+│       ├── thread_pool_config.h # 配置结构体
+│       ├── thread_pool_stats.h  # 统计信息结构体
+│       ├── task.h               # SBO 类型擦除 Task
+│       ├── oneshot_promise.h    # OneshotPromise / OneshotFuture
+│       ├── worker_thread.h      # 工作线程
+│       ├── work_stealing_queue.h # Chase-Lev SPSC 本地队列
+│       ├── mpmc_queue.h         # Dmitry Vyukov MPMC 全局队列
+│       ├── event_count.h        # EventCount (futex) 同步原语
+│       ├── time_wheel.h         # 单层级时间轮
+│       ├── cpu_relax.h          # 平台自旋提示
+│       ├── priority.h           # Priority 枚举 (High/Normal/Low)
+│       └── idle_mode.h          # IdleMode 枚举 (LowLatency/Balanced/LowPower)
 ├── src/
-│   ├── thread_pool.cpp          # ThreadPool 实现
-│   ├── worker_thread.cpp        # WorkerThread 实现
-│   ├── time_wheel.cpp           # TimeWheel 实现
-│   └── event_count.cpp          # EventCount 兜底实现 (non-futex)
+│   ├── thread_pool.cpp
+│   ├── worker_thread.cpp
+│   ├── task.cpp
+│   ├── work_stealing_queue.cpp
+│   ├── mpmc_queue.cpp
+│   ├── time_wheel.cpp
+│   └── event_count.cpp          # 平台后端：futex / WaitOnAddress / CV 兜底
 ├── test/
-│   ├── thread_pool_test.cpp     # 单元测试
-│   ├── thread_pool_benchmark.cpp # 性能基准测试
-│   └── CMakeLists.txt
+│   ├── *_test.cpp               # Google Test 单元测试
+│   └── thread_pool_benchmark.cpp # 性能基准测试（手写，无第三方框架）
+├── cmake/
+│   └── bthread_poolConfig.cmake.in # find_package 包配置模板
 ├── docs/
-│   └── system-design.md         # 本架构文档
-├── CMakeLists.txt
-└── README.md
+│   ├── system-design.md         # 本架构文档
+│   └── milestones.md
+├── .github/workflows/ci.yml
+├── .clang-format / .clang-tidy / .pre-commit-config.yaml
+└── CMakeLists.txt
 ```
 
 ### 7.2 构建与依赖
 
-- **构建系统：** CMake 3.16+
-- **语言标准：** C++17（使用 C++20 pack init-capture `...args = std::forward<Args>(args)` 时自动适配）
+- **构建系统：** CMake 3.20+
+- **语言标准：** C++20
 - **依赖：** 纯标准库 + Linux `pthread` / Windows `synchapi`，零第三方库
-- **测试依赖：** Google Test + Google Benchmark
+- **测试依赖：** Google Test（性能基准测试为手写，不依赖 Google Benchmark）
 - **构建模式：** Debug / Release / RelWithDebInfo
+- **对外集成：** `find_package(bthread_pool)` + `bthread_pool::bthread_pool`，或 `add_subdirectory`
 
 ### 7.3 平台兼容性
 

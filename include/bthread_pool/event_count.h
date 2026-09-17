@@ -21,6 +21,8 @@
     #include <mutex>
 #endif
 
+namespace BThreadPool
+{
 /// 事件计数器（Event Count），用于无锁队列的等待/唤醒。
 ///
 /// 核心原理：单调递增的代数计数器。
@@ -76,3 +78,5 @@ private:
     std::condition_variable cv_;
 #endif
 };
+
+}  // namespace BThreadPool

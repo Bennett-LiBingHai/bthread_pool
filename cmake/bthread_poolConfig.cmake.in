@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+
+# 导出的 bthread_pool 目标以 PUBLIC 方式链接 Threads::Threads，
+# 因此使用者必须能解析到该目标，这里代为查找。
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+
+include("${CMAKE_CURRENT_LIST_DIR}/bthread_poolTargets.cmake")
+
+check_required_components(bthread_pool)

@@ -1,8 +1,9 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(
-    thread_pool
+    bthread_pool
     VERSION 1.0.0
+    DESCRIPTION "多优先级、工作窃取、弹性扩缩容的 C++20 线程池"
     LANGUAGES CXX C
 )
 
@@ -12,63 +13,123 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # 导出 compile_commands.json，供 clang-tidy / clangd / pre-commit 使用
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
-# file(GLOB_RECURSE SRC_FILES ${CMAKE_SOURCE_DIR}/src/*.cpp)
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
+
+# 本工程既可作为顶层项目构建，也可被 add_subdirectory 引入
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+    set(BTHREAD_POOL_IS_TOP_LEVEL ON)
+else()
+    set(BTHREAD_POOL_IS_TOP_LEVEL OFF)
+endif()
+
+# ---------- 库 ----------
+
 set(SRC_FILES
-    ${CMAKE_SOURCE_DIR}/src/task.cpp
-    ${CMAKE_SOURCE_DIR}/src/work_stealing_queue.cpp
-    ${CMAKE_SOURCE_DIR}/src/mpmc_queue.cpp
-    ${CMAKE_SOURCE_DIR}/src/event_count.cpp
-    ${CMAKE_SOURCE_DIR}/src/worker_thread.cpp
-    ${CMAKE_SOURCE_DIR}/src/thread_pool.cpp
-    ${CMAKE_SOURCE_DIR}/src/time_wheel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/task.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/work_stealing_queue.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/mpmc_queue.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/event_count.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/worker_thread.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/thread_pool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/time_wheel.cpp
 )
 
-add_library(thread_pool STATIC ${SRC_FILES})
+add_library(bthread_pool STATIC ${SRC_FILES})
 
-target_include_directories(thread_pool PUBLIC ${CMAKE_SOURCE_DIR}/include)
+# 命名空间目标名：使用者的 target_link_libraries(... bthread_pool::bthread_pool)
+# 与 install(EXPORT) 导出的名字一致，两种用法写法统一。
+add_library(bthread_pool::bthread_pool ALIAS bthread_pool)
+
+# 头文件装在 <prefix>/include/bthread_pool/ 下，因此对外包含写法是
+#   #include "bthread_pool/thread_pool.h"
+target_include_directories(
+    bthread_pool
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+)
+
 find_package(Threads REQUIRED)
-target_link_libraries(thread_pool PUBLIC Threads::Threads)
+target_link_libraries(bthread_pool PUBLIC Threads::Threads)
 
+# ---------- 安装与导出（供 find_package(bthread_pool) 使用） ----------
 
+install(
+    TARGETS bthread_pool
+    EXPORT bthread_poolTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+
+install(
+    EXPORT bthread_poolTargets
+    FILE bthread_poolTargets.cmake
+    NAMESPACE bthread_pool::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bthread_pool
+)
+
+configure_package_config_file(
+    ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bthread_poolConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfig.cmake
+    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bthread_pool
+)
+
+write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion
+)
+
+install(
+    FILES
+        ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfig.cmake
+        ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfigVersion.cmake
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bthread_pool
+)
 
 # ---------- 测试 ----------
-option(BUILD_TESTS "Build unit tests" ON)
+# 默认只在作为顶层项目时构建：被 add_subdirectory 引入时不该强制依赖 GTest
+option(BUILD_TESTS "Build unit tests" ${BTHREAD_POOL_IS_TOP_LEVEL})
 
 if(BUILD_TESTS)
     enable_testing()
     find_package(GTest REQUIRED)
 
     # Task 测试
-    add_executable(test_task ${CMAKE_SOURCE_DIR}/test/task_test.cpp)
-    target_link_libraries(test_task thread_pool GTest::GTest GTest::Main)
+    add_executable(test_task ${CMAKE_CURRENT_SOURCE_DIR}/test/task_test.cpp)
+    target_link_libraries(test_task bthread_pool::bthread_pool GTest::GTest GTest::Main)
     add_test(NAME task COMMAND test_task)
 
     # MPMCQueue 测试
-    add_executable(test_mpmc_queue ${CMAKE_SOURCE_DIR}/test/mpmc_queue_test.cpp)
-    target_link_libraries(test_mpmc_queue thread_pool GTest::GTest GTest::Main)
+    add_executable(test_mpmc_queue ${CMAKE_CURRENT_SOURCE_DIR}/test/mpmc_queue_test.cpp)
+    target_link_libraries(test_mpmc_queue bthread_pool::bthread_pool GTest::GTest GTest::Main)
     add_test(NAME mpmc_queue COMMAND test_mpmc_queue)
 
     # WorkStealingQueue 测试
-    add_executable(test_ws_queue ${CMAKE_SOURCE_DIR}/test/work_stealing_queue_test.cpp)
-    target_link_libraries(test_ws_queue thread_pool GTest::GTest GTest::Main)
+    add_executable(test_ws_queue ${CMAKE_CURRENT_SOURCE_DIR}/test/work_stealing_queue_test.cpp)
+    target_link_libraries(test_ws_queue bthread_pool::bthread_pool GTest::GTest GTest::Main)
     add_test(NAME ws_queue COMMAND test_ws_queue)
 
     # EventCount 测试
-    add_executable(test_event_count ${CMAKE_SOURCE_DIR}/test/event_count_test.cpp)
-    target_link_libraries(test_event_count thread_pool GTest::GTest GTest::Main)
+    add_executable(test_event_count ${CMAKE_CURRENT_SOURCE_DIR}/test/event_count_test.cpp)
+    target_link_libraries(test_event_count bthread_pool::bthread_pool GTest::GTest GTest::Main)
     add_test(NAME event_count COMMAND test_event_count)
 
     # TimeWheel 测试
-    add_executable(test_time_wheel ${CMAKE_SOURCE_DIR}/test/time_wheel_test.cpp)
-    target_link_libraries(test_time_wheel thread_pool GTest::GTest GTest::Main)
+    add_executable(test_time_wheel ${CMAKE_CURRENT_SOURCE_DIR}/test/time_wheel_test.cpp)
+    target_link_libraries(test_time_wheel bthread_pool::bthread_pool GTest::GTest GTest::Main)
     add_test(NAME time_wheel COMMAND test_time_wheel)
 
     # ThreadPool 集成测试（M5：优先级调度、防饥饿、延迟任务、停止行为）
-    add_executable(test_thread_pool ${CMAKE_SOURCE_DIR}/test/thread_pool_test.cpp)
-    target_link_libraries(test_thread_pool thread_pool GTest::GTest GTest::Main)
+    add_executable(test_thread_pool ${CMAKE_CURRENT_SOURCE_DIR}/test/thread_pool_test.cpp)
+    target_link_libraries(test_thread_pool bthread_pool::bthread_pool GTest::GTest GTest::Main)
     add_test(NAME thread_pool COMMAND test_thread_pool)
 
     # ThreadPool 性能 benchmark（非测试，手动运行）
-    add_executable(bench_thread_pool ${CMAKE_SOURCE_DIR}/test/thread_pool_benchmark.cpp)
-    target_link_libraries(bench_thread_pool thread_pool Threads::Threads)
+    add_executable(bench_thread_pool ${CMAKE_CURRENT_SOURCE_DIR}/test/thread_pool_benchmark.cpp)
+    target_link_libraries(bench_thread_pool bthread_pool::bthread_pool Threads::Threads)
 endif()

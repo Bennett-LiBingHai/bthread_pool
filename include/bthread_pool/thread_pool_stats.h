@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+namespace BThreadPool
+{
 /// 线程池运行时统计信息快照
 struct ThreadPoolStats
 {
@@ -35,3 +37,5 @@ struct ThreadPoolStats
     /// notify_one 实际调用次数
     uint64_t total_notifications = 0;
 };
+
+}  // namespace BThreadPool
