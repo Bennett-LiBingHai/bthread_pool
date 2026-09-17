@@ -1,0 +1,171 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+# 同一分支上的旧运行自动取消，避免堆积
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # 与 .pre-commit-config.yaml 中的 clang-format 版本保持一致，升级时两处同步修改
+  CLANG_FORMAT_VERSION: "18.1.8"
+  CLANG_TIDY_VERSION: "18.1.8"
+
+jobs:
+  # ---------- 1. 格式与文本卫生（pre-commit） ----------
+  lint:
+    name: pre-commit (format / hygiene)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      - name: Install pre-commit
+        run: python -m pip install "pre-commit>=3.5"
+
+      - name: Run hooks
+        run: pre-commit run --all-files --show-diff-on-failure
+
+  # ---------- 2. 多编译器 × 多构建类型 + 单元测试 ----------
+  # Debug 与 Release 都要跑：Release 下 NDEBUG 会关掉 assert，
+  # 无锁代码里的断言保护失效后行为可能不同，只在 Debug 测等于没测。
+  build-and-test:
+    name: ${{ matrix.build_type }} (${{ matrix.cxx }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++-13, clang++-18]
+        build_type: [Debug, Release]
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtest-dev
+
+      - name: Configure
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 300
+
+  # ---------- 3. TSan（数据竞争） ----------
+  # 单独一个 job：TSan 与 ASan 互斥，且在新内核上必须调低 ASLR 熵，
+  # 否则会以 "unexpected memory mapping" 直接崩溃，什么都测不到。
+  tsan:
+    name: TSan
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-13
+      TSAN_OPTIONS: halt_on_error=1 second_deadlock_stack=1
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtest-dev
+
+      # Ubuntu 24.04 默认 vm.mmap_rnd_bits=32，超出 TSan 支持的地址空间布局
+      - name: Lower ASLR entropy for TSan
+        run: sudo sysctl vm.mmap_rnd_bits=28
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -g"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      # sanitizer 下慢一个数量级，超时给宽松些
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 600
+
+  # ---------- 4. ASan + UBSan（内存 / 未定义行为） ----------
+  sanitizer:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan
+            flags: -fsanitize=address -fno-omit-frame-pointer -g
+          - name: UBSan
+            flags: -fsanitize=undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g
+    env:
+      CXX: g++-13
+      ASAN_OPTIONS: halt_on_error=1 detect_leaks=1
+      UBSAN_OPTIONS: print_stacktrace=1 halt_on_error=1
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtest-dev
+
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }}"
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 600
+
+  # ---------- 5. clang-tidy 静态分析 ----------
+  clang-tidy:
+    name: clang-tidy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgtest-dev
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install clang-tidy
+        run: python -m pip install "clang-tidy==${CLANG_TIDY_VERSION}"
+
+      # clang-tidy 只需要编译数据库，不依赖编译产物
+      - name: Configure (compile database only)
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Run clang-tidy
+        run: |
+          find include src test -type f -name '*.cpp' -print0 \
+            | xargs -0 -n1 -P "$(nproc)" clang-tidy -p build --quiet --warnings-as-errors='*'

@@ -1,0 +1,60 @@
+---
+# clang-tidy 配置 —— 面向 C++20 无锁并发库
+#
+# 依赖 compile_commands.json：
+#   cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+# 全量检查（与 CI 一致）：
+#   find include src test -name '*.cpp' -print0 \
+#     | xargs -0 -n1 -P "$(nproc)" clang-tidy -p build --quiet --warnings-as-errors='*'
+#
+# 版本固定 clang-tidy 18（CI 为 18.1.8）。
+#
+# 注意：Checks 是折叠标量，里面写 "#" 不是注释而是字面内容，
+# 会让后面的 -check 全部失效 —— 关闭项只能写在这里，说明放在下方 CheckOptions 之后。
+Checks: >
+  -*,
+  bugprone-*,
+  concurrency-*,
+  performance-*,
+  portability-*,
+  cppcoreguidelines-special-member-functions,
+  cppcoreguidelines-virtual-class-destructor,
+  modernize-make-shared,
+  modernize-make-unique,
+  modernize-use-nullptr,
+  modernize-use-override,
+  modernize-use-using,
+  readability-else-after-return,
+  readability-inconsistent-declaration-parameter-name,
+  readability-redundant-member-init,
+  readability-redundant-smartptr-get,
+  readability-simplify-boolean-expr,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-unchecked-optional-access,
+  -performance-avoid-endl,
+  -performance-enum-size
+
+# ---------------------------------------------------------------------------
+# 关闭项及理由
+#
+# -bugprone-easily-swappable-parameters
+#     本仓库大量同型相邻参数：(buffer, capacity)、slot/sequence/pos 等，
+#     命名本身已足够区分，逐条加 struct 包装得不偿失。
+# -bugprone-narrowing-conversions
+#     无锁代码里 size_t <-> uint64_t <-> int64_t 的有意截断（如 MPMCQueue::size()
+#     里刻意先转 int64_t 再判负），属于算法要求，不是笔误。
+# -bugprone-unchecked-optional-access
+#     误报为主：本仓库的 optional 解引用前都有显式 if 判空（见 worker_thread.cpp
+#     的 fetch_task），但跨线程/内联后 clang-tidy 跟不上控制流。
+# -performance-avoid-endl
+#     基准测试和单元测试里用 std::endl 是有意刷新输出，便于挂在 CI 上实时看进度。
+# -performance-enum-size
+#     IdleMode / Priority 的底层类型由接口语义决定，不为省几个字节收窄。
+# ---------------------------------------------------------------------------
+
+WarningsAsErrors: '*'
+
+HeaderFilterRegex: '.*'
+
+FormatStyle: file

@@ -9,6 +9,9 @@ project(
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# 导出 compile_commands.json，供 clang-tidy / clangd / pre-commit 使用
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 # file(GLOB_RECURSE SRC_FILES ${CMAKE_SOURCE_DIR}/src/*.cpp)
 set(SRC_FILES
     ${CMAKE_SOURCE_DIR}/src/task.cpp

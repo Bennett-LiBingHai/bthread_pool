@@ -1,0 +1,44 @@
+# pre-commit 钩子配置（只放快速、纯增量的检查）
+#
+# 安装（每份 clone 执行一次）：
+#   python3 -m pip install --user pre-commit
+#   pre-commit install
+#
+# 全量跑一遍：pre-commit run --all-files
+#
+# 注意：clang-tidy 不在 pre-commit 里 —— 它需要编译数据库且单次耗时较长，
+# 改为独立运行（本地 `cmake -B build` 后执行下面的命令，CI 中单独一个 job）：
+#   find include src test -name '*.cpp' -print0 \
+#     | xargs -0 -n1 -P "$(nproc)" clang-tidy -p build --warnings-as-errors='*' --quiet
+minimum_pre_commit_version: "3.5.0"
+default_stages: [pre-commit]
+fail_fast: false
+
+repos:
+  # ---------- 通用文本卫生 ----------
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+        args: [--fix=lf]
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-yaml
+      - id: check-added-large-files
+        args: [--maxkb=512]
+
+  # ---------- C++ 格式化 ----------
+  # 通过 PyPI wheel 固定 clang-format 版本，与 CI 使用的版本一致；
+  # 升级时需同步修改 .github/workflows/ci.yml 中的 CLANG_FORMAT_VERSION。
+  - repo: local
+    hooks:
+      - id: clang-format
+        name: clang-format
+        description: 按 .clang-format 重新格式化 C++ 源码
+        language: python
+        additional_dependencies: [clang-format==18.1.8]
+        entry: clang-format -i
+        types: [c++]           # 只处理 .cpp；头文件在包含它的 TU 中一并检查
+        exclude: ^(build|docs)/

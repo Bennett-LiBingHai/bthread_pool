@@ -1,0 +1,89 @@
+---
+# clang-format 风格配置
+#
+# 与现有代码习惯对齐：4 空格缩进 / Allman 大括号 / 100 列 / 指针靠左 /
+# 构造函数初始化列表前置逗号 / 中文注释不重排。
+#
+# 版本固定为 clang-format 18（pre-commit 与 CI 均使用 18.1.8）。
+# 换版本会重排整个仓库，升级前请单独跑一遍全量格式化。
+Language: Cpp
+BasedOnStyle: LLVM
+
+Standard: c++20
+
+# ---------- 缩进 / 列宽 ----------
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ContinuationIndentWidth: 4
+ColumnLimit: 100
+AccessModifierOffset: -4          # public: / private: 与 class 关键字对齐
+
+# ---------- 大括号 ----------
+# 展开 = Allman，外加"空函数体 / 空类体不拆成两行"（SplitEmpty* = false）
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: true
+  AfterClass: true
+  AfterControlStatement: Always
+  AfterEnum: true
+  AfterExternBlock: true
+  AfterFunction: true
+  AfterNamespace: true
+  AfterObjCDeclaration: true
+  AfterStruct: true
+  AfterUnion: true
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: false      # lambda 的 { 仍跟在捕获列表后
+  BeforeWhile: false
+  IndentBraces: false
+  SplitEmptyFunction: false
+  SplitEmptyRecord: false
+  SplitEmptyNamespace: false
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortBlocksOnASingleLine: Never
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: false
+
+# ---------- 模板 ----------
+# 模板参数列表始终换行（与现有 `template <typename F,\n typename = ...>` 写法一致），
+# 否则 clang-format 18 默认的 MultiLine 会把能塞下的模板压成一行
+# 注：18 的键名是 AlwaysBreakTemplateDeclarations，19 起改名为
+# BreakTemplateDeclarations，升级 clang-format 时需一并改这一行
+AlwaysBreakTemplateDeclarations: Yes
+
+# ---------- 指针 / 引用 ----------
+DerivePointerAlignment: false
+PointerAlignment: Left
+ReferenceAlignment: Pointer
+
+# ---------- switch ----------
+IndentCaseLabels: false           # case 与 switch 同级
+
+# ---------- 构造函数初始化列表 ----------
+BreakConstructorInitializers: BeforeComma
+ConstructorInitializerIndentWidth: 4
+# 能全部塞进一行就放一行，否则每项独占一行（Never 会把
+# `explicit Model(T&& f) : func(...) {}` 这种短构造也强行拆成三行）
+PackConstructorInitializers: CurrentLine
+
+# ---------- include ----------
+SortIncludes: CaseSensitive
+IncludeBlocks: Preserve           # 保留手工分组（项目头文件 / 标准库），仅做组内排序
+
+# ---------- 预处理指令 ----------
+# 期望让函数体内的 #if 跟随当前缩进。注意：实测 clang-format 18.1.8 上
+# 该选项对函数体内的 #if 完全不生效（None / AfterHash / BeforeHash 输出一致，
+# 一律顶到第 0 列）。因此源码里改为不在函数体内嵌 #if —— 平台分支统一收敛到
+# include/cpu_relax.h。留着这个值是为了将来升到修复后的版本能自动生效。
+IndentPPDirectives: BeforeHash
+
+# ---------- 注释 / 空行 ----------
+ReflowComments: false             # 中文文档注释保持原排版，避免被按列宽折行
+SpacesBeforeTrailingComments: 2
+MaxEmptyLinesToKeep: 1
+EmptyLineBeforeAccessModifier: LogicalBlock
+...
