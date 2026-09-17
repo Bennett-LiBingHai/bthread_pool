@@ -39,6 +39,7 @@ class EventCount
 {
 public:
     EventCount() = default;
+    ~EventCount() = default;
 
     EventCount(const EventCount&) = delete;
     EventCount& operator=(const EventCount&) = delete;

@@ -72,6 +72,7 @@ private:
 
         Slot(const Slot&) = delete;
         Slot& operator=(const Slot&) = delete;
+        ~Slot() = default;
     };
 
     // 缓存行对齐，head 和 tail 被多线程 CAS 竞争

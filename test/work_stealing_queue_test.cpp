@@ -15,7 +15,7 @@ TEST(WorkStealingQueueTest, PushPopOne)
     EXPECT_TRUE(q.push(Task(1, [&value] { value = 99; })));
     auto task = q.pop();
     ASSERT_TRUE(task.has_value());
-    (*task)();
+    task.value()();
     EXPECT_EQ(value, 99);
 }
 
@@ -33,7 +33,7 @@ TEST(WorkStealingQueueTest, PushPopMulti)
     {
         auto t = q.pop();
         ASSERT_TRUE(t.has_value());
-        (*t)();
+        t.value()();
     }
 
     ASSERT_EQ(results.size(), 3u);
@@ -86,19 +86,19 @@ TEST(WorkStealingQueueTest, StealScenario)
     // owner 尾出一个（LIFO，取最新的 3）
     auto local = q.pop();
     ASSERT_TRUE(local.has_value());
-    (*local)();
+    local.value()();
     EXPECT_EQ(results[2], 3);
 
     // thief 头出（FIFO，取最旧的 1）
     auto stolen = q.steal();
     ASSERT_TRUE(stolen.has_value());
-    (*stolen)();
+    stolen.value()();
     EXPECT_EQ(results[0], 1);
 
     // owner 再取最后一个
     auto last = q.pop();
     ASSERT_TRUE(last.has_value());
-    (*last)();
+    last.value()();
     EXPECT_EQ(results[1], 2);
 }
 
@@ -124,7 +124,7 @@ TEST(WorkStealingQueueTest, ConcurrentSteal)
         {
             auto t = q.steal();
             if (t.has_value())
-                (*t)();
+                t.value()();
         }
     });
 
@@ -133,7 +133,7 @@ TEST(WorkStealingQueueTest, ConcurrentSteal)
     {
         auto t = q.pop();
         if (t.has_value())
-            (*t)();
+            t.value()();
     }
 
     thief.join();
@@ -144,7 +144,7 @@ TEST(WorkStealingQueueTest, ConcurrentSteal)
         auto t = q.pop();
         if (!t.has_value())
             break;
-        (*t)();
+        t.value()();
     }
 
     EXPECT_EQ(counter.load(), N);
@@ -182,6 +182,7 @@ TEST(WorkStealingQueueTest, MultipleThieves)
     constexpr int NUM_THIEVES = 6;
 
     std::vector<std::thread> thieves;
+    thieves.reserve(NUM_THIEVES);
     for (int t = 0; t < NUM_THIEVES; ++t)
     {
         thieves.emplace_back([&] {
@@ -190,7 +191,7 @@ TEST(WorkStealingQueueTest, MultipleThieves)
                 auto task = q.steal();
                 if (task.has_value())
                 {
-                    (*task)();
+                    task.value()();
                     stolen.fetch_add(1, std::memory_order_relaxed);
                 }
                 else if (q.empty())
@@ -208,7 +209,7 @@ TEST(WorkStealingQueueTest, MultipleThieves)
         auto task = q.pop();
         if (task.has_value())
         {
-            (*task)();
+            task.value()();
             ++owner_taken;
         }
     }
@@ -244,14 +245,14 @@ TEST(WorkStealingQueueTest, LastElementRace)
         std::thread thief([&] {
             stolen = q.steal();
             if (stolen.has_value())
-                (*stolen)();
+                stolen.value()();
             steal_done.store(true, std::memory_order_release);
         });
 
         // owner 尝试 pop（在 thief 启动后尽快执行）
         popped = q.pop();
         if (popped.has_value())
-            (*popped)();
+            popped.value()();
 
         thief.join();
 
@@ -291,7 +292,7 @@ TEST(WorkStealingQueueTest, StressMixedConcurrency)
         {
             auto t = q.pop();
             if (t.has_value())
-                (*t)();
+                t.value()();
             else
                 std::this_thread::yield();
         }
@@ -300,7 +301,7 @@ TEST(WorkStealingQueueTest, StressMixedConcurrency)
         {
             auto t = q.pop();
             if (t.has_value())
-                (*t)();
+                t.value()();
             else
                 break;
         }
@@ -313,7 +314,7 @@ TEST(WorkStealingQueueTest, StressMixedConcurrency)
             auto t = q.steal();
             if (t.has_value())
             {
-                (*t)();
+                t.value()();
             }
             else if (counter.load() >= N && q.empty())
             {
@@ -351,7 +352,7 @@ TEST(WorkStealingQueueTest, RapidPushPop)
         q.push(Task(i, [&total] { total++; }));
         auto t = q.pop();
         ASSERT_TRUE(t.has_value());
-        (*t)();
+        t.value()();
     }
 
     EXPECT_EQ(total, N);
@@ -396,6 +397,7 @@ TEST(WorkStealingQueueTest, NoLostTasksWithManyThieves)
     }
 
     std::vector<std::thread> thieves;
+    thieves.reserve(4);
     std::atomic<int> steal_attempts{0};
     std::atomic<int> steal_success{0};
     std::atomic<int> steal_fail{0};
@@ -409,7 +411,7 @@ TEST(WorkStealingQueueTest, NoLostTasksWithManyThieves)
                 steal_attempts.fetch_add(1, std::memory_order_relaxed);
                 if (task.has_value())
                 {
-                    (*task)();
+                    task.value()();
                     steal_success.fetch_add(1, std::memory_order_relaxed);
                 }
                 else if (q.empty())

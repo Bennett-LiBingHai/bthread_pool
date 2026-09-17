@@ -116,17 +116,17 @@ public:
         // Worker 在 fetch_task() 中批量从全局队列拉取并按优先级分发到本地队列。
         if (!enqueue_global(std::move(task)))
         {
-            total_rejected_++;
+            total_rejected_.fetch_add(1, std::memory_order_relaxed);
             throw std::runtime_error("Task queue is full");
         }
 
-        total_submitted_++;
+        total_submitted_.fetch_add(1, std::memory_order_relaxed);
         // 只在队列较空时唤醒 worker（刚入队后 size∈[1,notify_threshold]），
         // 队列已有积压时 worker 必然在忙，无需 syscall。
         // workers 用 100µs 定时等，极偶尔漏唤醒最多多等 100µs。
         if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold)
         {
-            total_notifications_++;
+            total_notifications_.fetch_add(1, std::memory_order_relaxed);
             event_.notify_one();
         }
         return future;
@@ -179,14 +179,14 @@ public:
         // 直接入全局队列（原因同 submit()，避免 SPSC 多生产者竞争）
         if (!enqueue_global(std::move(task)))
         {
-            total_rejected_++;
+            total_rejected_.fetch_add(1, std::memory_order_relaxed);
             throw std::runtime_error("Task queue is full");
         }
 
-        total_submitted_++;
+        total_submitted_.fetch_add(1, std::memory_order_relaxed);
         if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold)
         {
-            total_notifications_++;
+            total_notifications_.fetch_add(1, std::memory_order_relaxed);
             event_.notify_one();
         }
         return future;
@@ -236,7 +236,7 @@ public:
         uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
         Task task(id, std::move(callable), Priority::Normal);
 
-        total_submitted_++;
+        total_submitted_.fetch_add(1, std::memory_order_relaxed);
         time_wheel_.add_task(delay, std::move(task));
         return future;
     }
@@ -270,22 +270,25 @@ public:
 
             if (!global_queue_.enqueue(std::move(task)))
             {
-                if (!enqueue_global(std::move(task)))
+                // 上一次 std::move 只是绑定到 enqueue 的右值引用形参；按
+                // MPMCQueue::enqueue 的契约，入队失败时不消费 task，这里可以
+                // 安全地把它交给后备路径（见 mpmc_queue.h 的 enqueue 注释）
+                if (!enqueue_global(std::move(task)))  // NOLINT(bugprone-use-after-move)
                 {
-                    total_rejected_++;
-                    total_submitted_ += count;
+                    total_rejected_.fetch_add(1, std::memory_order_relaxed);
+                    total_submitted_.fetch_add(count, std::memory_order_relaxed);
                     throw std::runtime_error("Task queue is full");
                 }
             }
             ++count;
         }
 
-        total_submitted_ += count;
-        total_batch_submissions_++;
+        total_submitted_.fetch_add(count, std::memory_order_relaxed);
+        total_batch_submissions_.fetch_add(1, std::memory_order_relaxed);
 
         if (auto s = global_queue_.size(); 0 < s && s <= config_.notify_threshold)
         {
-            total_notifications_++;
+            total_notifications_.fetch_add(1, std::memory_order_relaxed);
             event_.notify_one();
         }
     }
@@ -346,17 +349,17 @@ private:
     // ---- 弹性扩缩 ----
     std::thread monitor_thread_;      // 监控线程
     mutable std::mutex workers_mtx_;  // 保护 workers_/worker_ptrs_ 并发追加与遍历
-    std::chrono::steady_clock::time_point last_scale_time_{};  // 上次扩缩时间（冷却用）
+    std::chrono::steady_clock::time_point last_scale_time_;  // 上次扩缩时间（冷却用）
 
     // ---- 统计计数器 ----
     // 统计计数器（非原子：只需近似值，避免 LOCK XADD 的 cache line 弹跳）
-    uint64_t total_submitted_{0};
-    uint64_t total_completed_{0};
-    uint64_t total_rejected_{0};
-    uint64_t steal_success_count_{0};
-    uint64_t steal_fail_count_{0};
-    uint64_t total_batch_submissions_{0};
-    uint64_t total_notifications_{0};
+    std::atomic<uint64_t> total_submitted_{0};
+    std::atomic<uint64_t> total_completed_{0};
+    std::atomic<uint64_t> total_rejected_{0};
+    std::atomic<uint64_t> steal_success_count_{0};
+    std::atomic<uint64_t> steal_fail_count_{0};
+    std::atomic<uint64_t> total_batch_submissions_{0};
+    std::atomic<uint64_t> total_notifications_{0};
 
     // next_task_id_ 必须保持原子：生成全局唯一 task id
     std::atomic<uint64_t> next_task_id_{0};

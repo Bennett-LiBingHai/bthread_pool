@@ -41,6 +41,7 @@ TEST(ThreadPoolTest, SubmitMultipleTasks)
     constexpr int N = 100;
     std::atomic<int> counter{0};
     std::vector<OneshotFuture<void>> futures;
+    futures.reserve(N);
 
     for (int i = 0; i < N; ++i)
     {
@@ -67,26 +68,38 @@ TEST(ThreadPoolTest, PriorityOrderSingleWorker)
     // 记录执行顺序：每个任务写入自己的优先级
     std::vector<Priority> order;
     std::mutex order_mtx;
-    std::atomic<bool> done{false};
-    std::atomic<int> high_done{0};
 
-    // 先提交低优任务（让它先进队列）
+    // 先用一个占位任务把唯一的 worker 钉住。
+    // 不钉住的话 worker 可能在 Low 入队之后、High 入队之前就把它取走执行，
+    // order[0] 变成什么完全取决于线程调度时序 —— 普通构建下多数时候碰巧
+    // 能过，sanitizer 拖慢提交路径后则稳定失败。
+    std::atomic<bool> release{false};
+    auto blocker = pool.submit([&release] {
+        while (!release.load(std::memory_order_acquire))
+        {
+            std::this_thread::yield();
+        }
+    });
+
+    // worker 被占住的这段时间里，三个任务一定全部入队完毕
     auto f_low = pool.submit_with_priority(Priority::Low, [&] {
         std::lock_guard<std::mutex> lock(order_mtx);
         order.push_back(Priority::Low);
     });
 
-    // 再提交普通任务
     auto f_normal = pool.submit_with_priority(Priority::Normal, [&] {
         std::lock_guard<std::mutex> lock(order_mtx);
         order.push_back(Priority::Normal);
     });
 
-    // 最后提交高优任务
     auto f_high = pool.submit_with_priority(Priority::High, [&] {
         std::lock_guard<std::mutex> lock(order_mtx);
         order.push_back(Priority::High);
     });
+
+    // 放行：worker 此时才开始挑选，三个优先级都在队列里
+    release.store(true, std::memory_order_release);
+    blocker.get();
 
     f_high.get();
     f_normal.get();

@@ -116,16 +116,16 @@ ThreadPoolStats ThreadPool::get_stats() const
             ++active;
     }
     return ThreadPoolStats{
-        total_submitted_,
-        total_completed_,
-        total_rejected_,
-        steal_success_count_,
-        steal_fail_count_,
+        total_submitted_.load(std::memory_order_relaxed),
+        total_completed_.load(std::memory_order_relaxed),
+        total_rejected_.load(std::memory_order_relaxed),
+        steal_success_count_.load(std::memory_order_relaxed),
+        steal_fail_count_.load(std::memory_order_relaxed),
         global_queue_.size(),
         active,           // active_workers: 正在运行的
         workers_.size(),  // total_workers: 所有已创建的（含已停止）
-        total_batch_submissions_,
-        total_notifications_,
+        total_batch_submissions_.load(std::memory_order_relaxed),
+        total_notifications_.load(std::memory_order_relaxed),
     };
 }
 
@@ -162,7 +162,9 @@ bool ThreadPool::enqueue_global(Task task)
     for (int i = 1; i <= MAX_RETRIES; ++i)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        if (global_queue_.enqueue(std::move(task)))
+        // 每一轮都重试同一个 task：MPMCQueue::enqueue 失败时不消费传入的
+        // task（见 mpmc_queue.h），所以上一轮的 std::move 没有掏空它
+        if (global_queue_.enqueue(std::move(task)))  // NOLINT(bugprone-use-after-move)
             return true;
     }
     return false;

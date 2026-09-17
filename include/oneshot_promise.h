@@ -92,6 +92,17 @@ struct SharedState
 
     // ---- cleanup ----
 
+    // 显式声明默认构造：一旦声明了拷贝/移动构造，隐式默认构造就不再生成，
+    // 而 make_shared<SharedState<R>>() 依赖它。
+    SharedState() = default;
+
+    // 内部持有 EventCount（不可复制/移动）和原地构造的 R，复制/移动语义
+    // 无法自洽，显式删除以明确意图。
+    SharedState(const SharedState&) = delete;
+    SharedState& operator=(const SharedState&) = delete;
+    SharedState(SharedState&&) = delete;
+    SharedState& operator=(SharedState&&) = delete;
+
     ~SharedState()
     {
         if (ready_.load(std::memory_order_acquire) && !has_exception_)
@@ -151,6 +162,7 @@ public:
     OneshotFuture& operator=(OneshotFuture&&) = default;
     OneshotFuture(const OneshotFuture&) = delete;
     OneshotFuture& operator=(const OneshotFuture&) = delete;
+    ~OneshotFuture() = default;
 
     /// 阻塞直到结果就绪，取走 value 或重抛 exception
     R get()
@@ -205,6 +217,7 @@ public:
     OneshotFuture& operator=(OneshotFuture&&) = default;
     OneshotFuture(const OneshotFuture&) = delete;
     OneshotFuture& operator=(const OneshotFuture&) = delete;
+    ~OneshotFuture() = default;
 
     void get()
     {

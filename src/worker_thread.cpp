@@ -7,8 +7,9 @@ thread_local WorkerThread* WorkerThread::tls_current_worker_ = nullptr;
 
 WorkerThread::WorkerThread(size_t worker_id, const ThreadPoolConfig& config,
                            MPMCQueue* global_queue, std::vector<WorkerThread*>* peers,
-                           uint64_t* completed_counter, uint64_t* steal_success,
-                           uint64_t* steal_fail, EventCount* event)
+                           std::atomic<uint64_t>* completed_counter,
+                           std::atomic<uint64_t>* steal_success, std::atomic<uint64_t>* steal_fail,
+                           EventCount* event)
     : worker_id_{worker_id}
     , config_{config}
     , global_queue_{global_queue}
@@ -92,7 +93,7 @@ void WorkerThread::run_loop()
         {
             is_executing_.store(true, std::memory_order_release);
             (*task)();
-            (*completed_counter_)++;
+            completed_counter_->fetch_add(1, std::memory_order_relaxed);
             last_active_.store(std::chrono::steady_clock::now().time_since_epoch().count(),
                                std::memory_order_release);
             is_executing_.store(false, std::memory_order_release);
@@ -116,7 +117,7 @@ void WorkerThread::run_loop()
             if (!task.has_value())
                 break;
             (*task)();
-            (*completed_counter_)++;
+            completed_counter_->fetch_add(1, std::memory_order_relaxed);
         }
     }
 
@@ -246,39 +247,41 @@ std::optional<Task> WorkerThread::steal_by_priority()
         return std::nullopt;
 
     size_t max_check = std::min(n, config_.steal_max_peers);
-    auto tid = get_thread_id();
+    const size_t self_id = worker_id_;
 
-    for (int prio = 0; prio < 3; ++prio)
+    // 用 Priority 而非 0/1/2 的下标：枚举覆盖完整时 switch 无需 default，
+    // 且优先级顺序由枚举本身保证，加优先级时编译器会提示漏了分支
+    for (auto prio : {Priority::High, Priority::Normal, Priority::Low})
     {
         for (size_t i = 0; i < max_check; ++i)
         {
             steal_round_ = (steal_round_ + 1) % n;
             auto peer = (*peers_)[steal_round_];
-            if (peer->get_thread_id() == tid)
+            if (peer->get_worker_id() == self_id)
                 continue;
 
             std::optional<Task> t;
             switch (prio)
             {
-            case 0:
+            case Priority::High:
                 t = peer->try_steal_high();
                 break;
-            case 1:
+            case Priority::Normal:
                 t = peer->try_steal_normal();
                 break;
-            case 2:
+            case Priority::Low:
                 t = peer->try_steal_low();
                 break;
             }
             if (t.has_value())
             {
-                (*steal_success_)++;
+                steal_success_->fetch_add(1, std::memory_order_relaxed);
                 return t;
             }
         }
     }
 
-    (*steal_fail_)++;
+    steal_fail_->fetch_add(1, std::memory_order_relaxed);
     return std::nullopt;
 }
 
@@ -373,12 +376,6 @@ bool WorkerThread::is_executing() const noexcept
     return is_executing_.load(std::memory_order_acquire);
 }
 
-/// 获取当前线程id
-std::thread::id WorkerThread::get_thread_id() const
-{
-    return thread_.get_id();
-}
-
 /// 查看是否有任务（快速路径：先查全局队列，再查本地三个队列）
 bool WorkerThread::has_work() const
 {
@@ -402,7 +399,7 @@ void WorkerThread::wait_for_work()
         {
             if (has_work())
                 return;
-            spin_hint();
+            cpu_relax();
         }
         // 第二阶段：让步 16 次
         for (int i = 0; i < 16; ++i)
@@ -429,7 +426,7 @@ void WorkerThread::wait_for_work()
         {
             if (has_work())
                 return;
-            spin_hint();
+            cpu_relax();
         }
         // 第二阶段：event count 阻塞
         {

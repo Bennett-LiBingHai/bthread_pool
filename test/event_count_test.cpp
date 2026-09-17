@@ -158,6 +158,7 @@ TEST(EventCountTest, NotifyAllWakesAllWaiters)
     constexpr int NUM_WAITERS = 8;
 
     std::vector<std::thread> waiters;
+    waiters.reserve(NUM_WAITERS);
     for (int i = 0; i < NUM_WAITERS; ++i)
     {
         waiters.emplace_back([&] {

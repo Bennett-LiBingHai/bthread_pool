@@ -1,4 +1,5 @@
 #include "mpmc_queue.h"
+#include "cpu_relax.h"
 
 MPMCQueue::MPMCQueue(size_t capacity)
 {
@@ -135,12 +136,8 @@ std::vector<Task> MPMCQueue::dequeue_batch(size_t max_count)
                 // 等待生产者完成写入（tail CAS 成功但 sequence 尚未更新）
                 while (slot.sequence.load(std::memory_order_acquire) != idx + 1)
                 {
-// 窗口极短，自旋等待即可
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-                    __builtin_ia32_pause();
-#elif defined(__aarch64__) || defined(_M_ARM64)
-                    __asm__ volatile("yield");
-#endif
+                    // 窗口极短，自旋等待即可
+                    cpu_relax();
                 }
 
                 batch.push_back(std::move(slot.data));

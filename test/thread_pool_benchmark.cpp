@@ -635,45 +635,53 @@ void bench_submit_batch(size_t num_workers, size_t num_tasks)
 
 int main()
 {
-    auto hw = std::thread::hardware_concurrency();
-    std::cout << "ThreadPool Benchmark (hardware_concurrency=" << hw << ")\n" << std::endl;
+    try
+    {
+        auto hw = std::thread::hardware_concurrency();
+        std::cout << "ThreadPool Benchmark (hardware_concurrency=" << hw << ")\n" << std::endl;
 
-    print_header();
+        print_header();
 
-    // 1. 吞吐量（不同 worker 数）
-    bench_throughput_empty(1, 100'000);
-    bench_throughput_empty(2, 100'000);
-    bench_throughput_empty(4, 500'000);
-    bench_throughput_empty(8, 500'000);
+        // 1. 吞吐量（不同 worker 数）
+        bench_throughput_empty(1, 100'000);
+        bench_throughput_empty(2, 100'000);
+        bench_throughput_empty(4, 500'000);
+        bench_throughput_empty(8, 500'000);
 
-    // 2. 负载下延迟分布（多提交者并发，逐任务记录延时）
-    bench_latency_under_load(4, 4, 40'000);
+        // 2. 负载下延迟分布（多提交者并发，逐任务记录延时）
+        bench_latency_under_load(4, 4, 40'000);
 
-    // 3. 多提交者并发
-    bench_multi_submitter(4, 1, 50'000);
-    bench_multi_submitter(4, 4, 12'500);
-    bench_multi_submitter(4, 8, 6'250);
+        // 3. 多提交者并发
+        bench_multi_submitter(4, 1, 50'000);
+        bench_multi_submitter(4, 4, 12'500);
+        bench_multi_submitter(4, 8, 6'250);
 
-    // 4. 工作窃取（开 vs 关）
-    bench_work_stealing(4, 1000);
+        // 4. 工作窃取（开 vs 关）
+        bench_work_stealing(4, 1000);
 
-    // 5. 优先级吞吐量
-    bench_priority_throughput(4, 30'000);
+        // 5. 优先级吞吐量
+        bench_priority_throughput(4, 30'000);
 
-    // 6. 延迟任务
-    bench_delayed_tasks(2, 1000, 100);
+        // 6. 延迟任务
+        bench_delayed_tasks(2, 1000, 100);
 
-    // 7. 不同数据大小
-    bench_data_size(4, 20'000, 0);
-    bench_data_size(4, 20'000, 256);
-    bench_data_size(4, 20'000, 4096);
+        // 7. 不同数据大小
+        bench_data_size(4, 20'000, 0);
+        bench_data_size(4, 20'000, 256);
+        bench_data_size(4, 20'000, 4096);
 
-    // 8. 弹性扩容
-    bench_elastic_scale();
+        // 8. 弹性扩容
+        bench_elastic_scale();
 
-    // 9. 批量提交
-    bench_submit_batch(4, 100'000);
+        // 9. 批量提交
+        bench_submit_batch(4, 100'000);
 
-    std::cout << "\nDone." << std::endl;
-    return 0;
+        std::cout << "\nDone." << std::endl;
+        return 0;
+    }
+    catch (const std::exception& e)
+    {
+        std::cerr << "Benchmark aborted: " << e.what() << std::endl;
+        return 1;
+    }
 }

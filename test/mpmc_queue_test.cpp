@@ -14,7 +14,7 @@ TEST(MPMCQueueTest, EnqueueDequeueOne)
     EXPECT_TRUE(q.enqueue(Task(1, [&value] { value = 42; })));
     auto task = q.dequeue();
     ASSERT_TRUE(task.has_value());
-    (*task)();
+    task.value()();
     EXPECT_EQ(value, 42);
 }
 
@@ -31,7 +31,7 @@ TEST(MPMCQueueTest, FifoOrder)
     {
         auto t = q.dequeue();
         ASSERT_TRUE(t.has_value());
-        (*t)();
+        t.value()();
     }
 
     ASSERT_EQ(results.size(), 3u);
@@ -114,6 +114,7 @@ TEST(MPMCQueueTest, StressMultiProducerMultiConsumer)
 
     // 4 个生产者
     std::vector<std::thread> producers;
+    producers.reserve(4);
     for (int p = 0; p < 4; ++p)
     {
         producers.emplace_back([&, start = p] {
@@ -132,6 +133,7 @@ TEST(MPMCQueueTest, StressMultiProducerMultiConsumer)
 
     // 4 个消费者
     std::vector<std::thread> consumers;
+    consumers.reserve(4);
     for (int c = 0; c < 4; ++c)
     {
         consumers.emplace_back([&] {
@@ -140,7 +142,7 @@ TEST(MPMCQueueTest, StressMultiProducerMultiConsumer)
                 auto task = q.dequeue();
                 if (task.has_value())
                 {
-                    (*task)();
+                    task.value()();
                 }
                 else if (produced.load() == N && q.empty())
                 {
@@ -190,7 +192,7 @@ TEST(MPMCQueueTest, WrapAround)
         {
             auto t = q.dequeue();
             ASSERT_TRUE(t.has_value());
-            (*t)();
+            t.value()();
         }
         EXPECT_TRUE(q.empty());
     }
@@ -236,6 +238,7 @@ TEST(MPMCQueueTest, ConcurrentFullQueue)
 
     // 大量生产者尝试入队，容量有限
     std::vector<std::thread> threads;
+    threads.reserve(8);
     for (int t = 0; t < 8; ++t)
     {
         threads.emplace_back([&] {
@@ -257,7 +260,7 @@ TEST(MPMCQueueTest, ConcurrentFullQueue)
     int dequeued = 0;
     while (auto t = q.dequeue())
     {
-        (*t)();
+        t.value()();
         ++dequeued;
     }
 
@@ -302,7 +305,7 @@ TEST(MPMCQueueTest, ConcurrentProducerConsumer)
         auto t = q.dequeue();
         if (t.has_value())
         {
-            (*t)();
+            t.value()();
             ++executed;
         }
     }
@@ -327,6 +330,7 @@ TEST(MPMCQueueTest, ConcurrentMultiConsumer)
     }
 
     std::vector<std::thread> consumers;
+    consumers.reserve(4);
     for (int t = 0; t < 4; ++t)
     {
         consumers.emplace_back([&] {
@@ -335,7 +339,7 @@ TEST(MPMCQueueTest, ConcurrentMultiConsumer)
                 auto task = q.dequeue();
                 if (task.has_value())
                 {
-                    (*task)();
+                    task.value()();
                 }
                 else if (counter.load() == N)
                 {

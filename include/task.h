@@ -26,7 +26,15 @@ class Task
     /// 抽象接口：所有 Model<F> 通过此基类统一访问
     struct Concept
     {
+        Concept() = default;
+        // 必须保留可移动构造：Model<F>::move_to 会用 Model(std::move(*this))
+        // 构造新对象，基类子对象的移动构造被删除的话整个移动就编不过
+        Concept(const Concept&) = default;
+        Concept& operator=(const Concept&) = default;
+        Concept(Concept&&) = default;
+        Concept& operator=(Concept&&) = default;
         virtual ~Concept() = default;
+
         virtual void invoke() = 0;                   // 执行可调用对象
         virtual Concept* move_to(void* buffer) = 0;  // 移动构造到目标 buffer
     };
@@ -37,7 +45,12 @@ class Task
     {
         F func;  // 实际的可调用对象
 
-        template <typename T>
+        /// @tparam T 经 enable_if 排除 Model 自身。转发引用构造会参与重载决议：
+        ///           对非 const 左值，它推导出 T = Model&（恒等转换）比拷贝构造的
+        ///           const Model&（限定性转换）更优，于是抢走拷贝构造、报出
+        ///           "拿 Model 去构造 F" 的费解错误。decay_t 剥掉引用和 cv，
+        ///           三种自身形态一并排除。与 Task 的构造函数同理。
+        template <typename T, typename = std::enable_if_t<!std::is_same_v<std::decay_t<T>, Model>>>
         explicit Model(T&& f) : func(std::forward<T>(f))
         {}
 
@@ -152,10 +165,10 @@ private:
     }
 
     // ---- 成员 ----
-    alignas(
-        std::max_align_t) char buffer_[SBO_SIZE]{};  // SBO 缓冲区，对齐到 max_align_t 兼容任意类型
-    Concept* ptr_ = nullptr;                         // 指向 buffer_（SBO）或堆分配 Model<F>
-    uint64_t task_id_ = 0;                           // 任务唯一 ID
+    /// SBO 缓冲区，对齐到 max_align_t 以兼容任意类型
+    alignas(std::max_align_t) char buffer_[SBO_SIZE]{};
+    Concept* ptr_ = nullptr;                // 指向 buffer_（SBO）或堆分配 Model<F>
+    uint64_t task_id_ = 0;                  // 任务唯一 ID
     Priority priority_ = Priority::Normal;  // 任务优先级
     bool is_sbo_ = false;                   // true: ptr_ 指向 buffer_（析构时不 delete）
 };

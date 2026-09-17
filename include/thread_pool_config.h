@@ -2,6 +2,7 @@
 
 #include "idle_mode.h"
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <thread>
 

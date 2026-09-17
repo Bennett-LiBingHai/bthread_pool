@@ -1,5 +1,6 @@
 #pragma once
 
+#include "cpu_relax.h"
 #include "mpmc_queue.h"
 #include "task.h"
 #include "thread_pool_config.h"
@@ -11,10 +12,6 @@
 #include <vector>
 
 class EventCount;
-
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-    #include <emmintrin.h>
-#endif
 
 /// 工作线程，每个线程持有三个优先级 WorkStealingQueue（高/普通/低），
 /// 从本地/全局队列取任务执行，支持按优先级工作窃取。
@@ -31,8 +28,9 @@ public:
     /// @param steal_fail        窃取失败计数器（非拥有）
     /// @param event            线程池事件计数器（非拥有，用于等待/唤醒）
     WorkerThread(size_t worker_id, const ThreadPoolConfig& config, MPMCQueue* global_queue,
-                 std::vector<WorkerThread*>* peers, uint64_t* completed_counter,
-                 uint64_t* steal_success, uint64_t* steal_fail, EventCount* event);
+                 std::vector<WorkerThread*>* peers, std::atomic<uint64_t>* completed_counter,
+                 std::atomic<uint64_t>* steal_success, std::atomic<uint64_t>* steal_fail,
+                 EventCount* event);
 
     ~WorkerThread();
 
@@ -79,8 +77,12 @@ public:
     /// 是否正在执行任务
     bool is_executing() const noexcept;
 
-    /// 获取当前线程id
-    std::thread::id get_thread_id() const;
+    /// 获取本 worker 的编号（构造期固定，跨线程读取安全）
+    ///
+    /// 窃取逻辑原先用 std::thread::id 判断"是否是自己"，但那要读 thread_.get_id()：
+    /// thread_ 由调用线程在 start() 里赋值，而线程此刻已经在跑，构成数据竞争。
+    /// worker_id_ 不可变，直接用即可。
+    size_t get_worker_id() const noexcept { return worker_id_; }
 
     /// 查询工作线程是否在运行（弹性缩容用）
     bool is_running() const noexcept { return running_.load(std::memory_order_acquire); }
@@ -119,16 +121,6 @@ private:
     /// 查看是否有任务（三个本地队列 + 全局队列）
     bool has_work() const;
 
-    /// 防止CPU激进地猜测此前的写操作不需要等待
-    inline void spin_hint()
-    {
-#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
-        _mm_pause();
-#elif defined(__aarch64__) || defined(_M_ARM64)
-        __asm__ volatile("yield");
-#endif
-    }
-
     size_t worker_id_;         // 线程编号
     ThreadPoolConfig config_;  // 线程池配置副本
 
@@ -151,9 +143,9 @@ private:
     // ---- 非拥有指针（生命周期由 ThreadPool 保证）----
     MPMCQueue* global_queue_;            // 全局 MPMC 队列指针
     std::vector<WorkerThread*>* peers_;  // 所有工作线程裸指针列表（用于窃取）
-    uint64_t* completed_counter_;        // 已完成任务计数（非原子，统计用）
-    uint64_t* steal_success_;            // 窃取成功计数（非原子，统计用）
-    uint64_t* steal_fail_;               // 窃取失败计数（非原子，统计用）
+    std::atomic<uint64_t>* completed_counter_;  // 已完成任务计数（多线程并发累加，relaxed）
+    std::atomic<uint64_t>* steal_success_;  // 窃取成功计数（多线程并发累加，relaxed）
+    std::atomic<uint64_t>* steal_fail_;  // 窃取失败计数（多线程并发累加，relaxed）
     EventCount* event_;                  // 事件计数器（等待/唤醒）
 
     // ---- 空闲检测 ----
