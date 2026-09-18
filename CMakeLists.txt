@@ -7,8 +7,7 @@ project(
     LANGUAGES CXX C
 )
 
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 
 # 导出 compile_commands.json，供 clang-tidy / clangd / pre-commit 使用
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -36,6 +35,8 @@ set(SRC_FILES
 )
 
 add_library(bthread_pool STATIC ${SRC_FILES})
+
+target_compile_features(bthread_pool PUBLIC cxx_std_20)
 
 # 命名空间目标名：使用者的 target_link_libraries(... bthread_pool::bthread_pool)
 # 与 install(EXPORT) 导出的名字一致，两种用法写法统一。
@@ -105,12 +106,14 @@ install(
 # —— 那种情况下请按 <prefix>/include/bthread_pool、<prefix>/lib/libbthread_pool.a、
 # <prefix>/lib/cmake/bthread_pool 这三处手动清理。
 if(NOT TARGET uninstall)
+    #生成cmake_uninstall.cmake
     configure_file(
         ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cmake_uninstall.cmake.in
         ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
         @ONLY
     )
 
+    #执行卸载
     add_custom_target(
         uninstall
         COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
