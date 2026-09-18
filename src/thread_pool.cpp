@@ -7,27 +7,27 @@ namespace BThreadPool
 static void validate_config(const ThreadPoolConfig& cfg)
 {
     if (cfg.core_threads == 0)
-        throw std::invalid_argument("core_threads must be > 0");
+        throw InvalidConfig("core_threads must be > 0");
     if (cfg.max_threads < cfg.core_threads)
-        throw std::invalid_argument("max_threads must be >= core_threads");
+        throw InvalidConfig("max_threads must be >= core_threads");
     if (cfg.queue_capacity == 0)
-        throw std::invalid_argument("queue_capacity must be > 0");
+        throw InvalidConfig("queue_capacity must be > 0");
     if (cfg.local_queue_capacity == 0)
-        throw std::invalid_argument("local_queue_capacity must be > 0");
+        throw InvalidConfig("local_queue_capacity must be > 0");
     if (cfg.batch_size == 0 || cfg.batch_size > cfg.local_queue_capacity / 2)
-        throw std::invalid_argument("batch_size must be in (0, local_queue_capacity/2]");
+        throw InvalidConfig("batch_size must be in (0, local_queue_capacity/2]");
     if (cfg.time_wheel_slots == 0)
-        throw std::invalid_argument("time_wheel_slots must be > 0");
+        throw InvalidConfig("time_wheel_slots must be > 0");
     if (cfg.time_wheel_tick_ms == 0)
-        throw std::invalid_argument("time_wheel_tick_ms must be > 0");
+        throw InvalidConfig("time_wheel_tick_ms must be > 0");
     if (cfg.scale_cooldown.count() <= 0)
-        throw std::invalid_argument("scale_cooldown must be > 0ms");
+        throw InvalidConfig("scale_cooldown must be > 0ms");
     if (cfg.idle_timeout.count() <= 0)
-        throw std::invalid_argument("idle_timeout must be > 0ms");
+        throw InvalidConfig("idle_timeout must be > 0ms");
     if (cfg.notify_threshold == 0)
-        throw std::invalid_argument("notify_threshold must be > 0");
+        throw InvalidConfig("notify_threshold must be > 0");
     if (cfg.steal_max_peers == 0)
-        throw std::invalid_argument("steal_max_peers must be > 0");
+        throw InvalidConfig("steal_max_peers must be > 0");
 }
 
 /// 使用配置构造线程池，自动创建工作线程、TimeWheel、弹性监控线程并启动。

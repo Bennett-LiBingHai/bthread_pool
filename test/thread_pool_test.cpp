@@ -252,7 +252,7 @@ TEST(ThreadPoolTest, FastShutdownMayDiscardTasks)
                     counter.fetch_add(1, std::memory_order_relaxed);
                 }));
             }
-            catch (const std::runtime_error&)
+            catch (const QueueFull&)
             {
                 break;  // 队列满
             }
@@ -312,7 +312,9 @@ TEST(ThreadPoolTest, SubmitThrowsWhenNotRunning)
     ThreadPool pool(config);
     pool.shutdown();
 
-    EXPECT_THROW(pool.submit([] {}), std::runtime_error);
+    // 断言具体类型而不是 std::runtime_error —— 这正是引入异常层次的目的：
+    // 如果哪天这个抛出处被改成别的类型，测试要当场失败，而不是继续通过。
+    EXPECT_THROW(pool.submit([] {}), NotRunning);
 }
 
 TEST(ThreadPoolTest, ExceptionPropagatedToFuture)
@@ -350,7 +352,7 @@ TEST(ThreadPoolTest, HighVolumeSubmissions)
             static_cast<void>(
                 pool.submit([&sum, i] { sum.fetch_add(i, std::memory_order_relaxed); }));
         }
-        catch (const std::runtime_error&)
+        catch (const QueueFull&)
         {
             // 队列满时重试
             std::this_thread::yield();

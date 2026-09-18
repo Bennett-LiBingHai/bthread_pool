@@ -1,6 +1,7 @@
 #pragma once
 
 #include "bthread_pool/event_count.h"
+#include "bthread_pool/exception.h"
 #include "bthread_pool/mpmc_queue.h"
 #include "bthread_pool/oneshot_promise.h"
 #include "bthread_pool/task.h"
@@ -82,7 +83,7 @@ public:
 
         if (!running_.load(std::memory_order_acquire))
         {
-            throw std::runtime_error("ThreadPool is not running");
+            throw NotRunning{};
         }
 
         // OneshotPromise: 1 次堆分配 + EventCount(futex)，替代 std::promise
@@ -119,7 +120,7 @@ public:
         if (!enqueue_global(std::move(task)))
         {
             total_rejected_.fetch_add(1, std::memory_order_relaxed);
-            throw std::runtime_error("Task queue is full");
+            throw QueueFull{};
         }
 
         total_submitted_.fetch_add(1, std::memory_order_relaxed);
@@ -149,7 +150,7 @@ public:
 
         if (!running_.load(std::memory_order_acquire))
         {
-            throw std::runtime_error("ThreadPool is not running");
+            throw NotRunning{};
         }
 
         OneshotPromise<R> promise;
@@ -182,7 +183,7 @@ public:
         if (!enqueue_global(std::move(task)))
         {
             total_rejected_.fetch_add(1, std::memory_order_relaxed);
-            throw std::runtime_error("Task queue is full");
+            throw QueueFull{};
         }
 
         total_submitted_.fetch_add(1, std::memory_order_relaxed);
@@ -209,7 +210,7 @@ public:
 
         if (!running_.load(std::memory_order_acquire))
         {
-            throw std::runtime_error("ThreadPool is not running");
+            throw NotRunning{};
         }
 
         OneshotPromise<R> promise;
@@ -261,7 +262,7 @@ public:
 
         if (!running_.load(std::memory_order_acquire))
         {
-            throw std::runtime_error("ThreadPool is not running");
+            throw NotRunning{};
         }
 
         size_t count = 0;
@@ -279,7 +280,7 @@ public:
                 {
                     total_rejected_.fetch_add(1, std::memory_order_relaxed);
                     total_submitted_.fetch_add(count, std::memory_order_relaxed);
-                    throw std::runtime_error("Task queue is full");
+                    throw QueueFull{};
                 }
             }
             ++count;
@@ -306,13 +307,10 @@ public:
     /// 查询线程池是否正在运行。
     bool is_running() const noexcept;
 
-    // ========== 统计信息 ==========
-
     /// 获取运行时统计快照。
     ThreadPoolStats get_stats() const;
 
-    // ========== 内部接口（供 WorkerThread 使用）==========
-
+    /// 内部接口（供 WorkerThread 使用）
     /// 将任务推入当前工作线程的本地队列；若不在工作线程上下文中则入全局队列。
     /// @param task 待入队任务
     void enqueue_task(Task task);
