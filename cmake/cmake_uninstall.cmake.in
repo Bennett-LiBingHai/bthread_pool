@@ -1,0 +1,66 @@
+# 由 CMakeLists.txt 的 configure_file() 生成，配合 `--target uninstall` 使用。
+#
+# 依赖本构建目录下的 install_manifest.txt —— 它由 `cmake --install` 写出，
+# 且每次安装都会重新覆盖。因此这里卸载的是"当前构建目录最后一次安装"的内容：
+# 若中途换过 CMAKE_INSTALL_PREFIX，旧前缀里的文件不在清单中，需要手动清理。
+
+set(_manifest "@CMAKE_CURRENT_BINARY_DIR@/install_manifest.txt")
+
+if(NOT EXISTS "${_manifest}")
+    message(FATAL_ERROR
+        "找不到 ${_manifest}\n"
+        "请先在本构建目录执行 cmake --install —— 安装清单由它写出，没有清单就无从卸载。")
+endif()
+
+file(READ "${_manifest}" _contents)
+string(REGEX REPLACE "\n" ";" _files "${_contents}")
+
+set(_removed 0)
+set(_dirs "")
+
+foreach(_f ${_files})
+    if(_f STREQUAL "")
+        continue()
+    endif()
+
+    # DESTDIR 用于打包暂存：清单记的是最终路径，加回 DESTDIR 才能指向暂存树
+    set(_path "$ENV{DESTDIR}${_f}")
+
+    if(EXISTS "${_path}")
+        message(STATUS "Removing: ${_path}")
+        file(REMOVE "${_path}")
+        math(EXPR _removed "${_removed} + 1")
+    else()
+        message(STATUS "Not found, skipped: ${_path}")
+    endif()
+
+    get_filename_component(_dir "${_path}" DIRECTORY)
+    list(APPEND _dirs "${_dir}")
+endforeach()
+
+# 清理安装时创建的空目录。
+# 只处理路径中含 bthread_pool 的目录 —— 即本工程自己建的
+# <prefix>/include/bthread_pool 与 <prefix>/lib/cmake/bthread_pool；
+# include/ 、lib/ 、lib/cmake/ 这些共享目录一律不碰。
+list(REMOVE_DUPLICATES _dirs)
+list(SORT _dirs)
+list(REVERSE _dirs)  # 由深到浅
+
+foreach(_d ${_dirs})
+    if(NOT _d MATCHES "bthread_pool")
+        continue()
+    endif()
+
+    # file(REMOVE) 不删目录，file(REMOVE_RECURSE) 又会连内容一起删。
+    # 先确认目录确实空了（含隐藏文件与子目录）再删 —— 宁可留下空目录，
+    # 也不能删掉别人后来放进去的东西。
+    file(GLOB _leftover "${_d}/*" "${_d}/.[!.]*")
+    if(_leftover STREQUAL "")
+        message(STATUS "Removing empty dir: ${_d}")
+        file(REMOVE_RECURSE "${_d}")
+    else()
+        message(STATUS "Keeping non-empty dir: ${_d}")
+    endif()
+endforeach()
+
+message(STATUS "bthread_pool uninstall finished: ${_removed} file(s) removed")

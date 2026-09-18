@@ -55,6 +55,7 @@ target_link_libraries(bthread_pool PUBLIC Threads::Threads)
 
 # ---------- 安装与导出（供 find_package(bthread_pool) 使用） ----------
 
+#安装生成的库文件或可执行文件,并加入bthread_poolTargets导出集合
 install(
     TARGETS bthread_pool
     EXPORT bthread_poolTargets
@@ -63,8 +64,10 @@ install(
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
+#安装头文件
 install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 
+#将导出集合生成为bthread_poolTargets.cmake并安装
 install(
     EXPORT bthread_poolTargets
     FILE bthread_poolTargets.cmake
@@ -72,24 +75,49 @@ install(
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bthread_pool
 )
 
+#创建bthread_poolConfig.cmake
 configure_package_config_file(
     ${CMAKE_CURRENT_SOURCE_DIR}/cmake/bthread_poolConfig.cmake.in
     ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bthread_pool
 )
 
+#创建bthread_poolConfigVersion.cmake
 write_basic_package_version_file(
     ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfigVersion.cmake
     VERSION ${PROJECT_VERSION}
     COMPATIBILITY SameMajorVersion
 )
 
+#安装bthread_poolConfig.cmake和bthread_poolConfigVersion.cmake
 install(
     FILES
         ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfig.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/bthread_poolConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/bthread_pool
 )
+
+# ---------- 卸载 ----------
+# 用法：cmake --build <build-dir> --target uninstall
+#
+# 卸载依据是 install_manifest.txt（由 cmake --install 写出，每次安装覆盖），
+# 所以它只能卸载"当前构建目录最后一次安装"的内容，且丢失 build/ 目录后即失效
+# —— 那种情况下请按 <prefix>/include/bthread_pool、<prefix>/lib/libbthread_pool.a、
+# <prefix>/lib/cmake/bthread_pool 这三处手动清理。
+if(NOT TARGET uninstall)
+    configure_file(
+        ${CMAKE_CURRENT_SOURCE_DIR}/cmake/cmake_uninstall.cmake.in
+        ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
+        @ONLY
+    )
+
+    add_custom_target(
+        uninstall
+        COMMAND ${CMAKE_COMMAND} -P ${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake
+        COMMENT "Uninstalling bthread_pool"
+        VERBATIM
+    )
+endif()
 
 # ---------- 测试 ----------
 # 默认只在作为顶层项目时构建：被 add_subdirectory 引入时不该强制依赖 GTest
