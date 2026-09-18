@@ -3,6 +3,11 @@
 # 依赖本构建目录下的 install_manifest.txt —— 它由 `cmake --install` 写出，
 # 且每次安装都会重新覆盖。因此这里卸载的是"当前构建目录最后一次安装"的内容：
 # 若中途换过 CMAKE_INSTALL_PREFIX，旧前缀里的文件不在清单中，需要手动清理。
+#
+# 【本脚本可重入】：清单不因卸载而改变，且每个文件都先判断存在性再删。
+# 所以上一次只删掉一部分（比如部分文件属主不同、权限不够）时，
+# 直接重跑一次就会把剩下的那些删掉，已删的会显示 "Not found, skipped"。
+# 补上 sudo 再跑即可：sudo cmake -P <build-dir>/cmake_uninstall.cmake
 
 set(_manifest "@CMAKE_CURRENT_BINARY_DIR@/install_manifest.txt")
 
@@ -16,6 +21,8 @@ file(READ "${_manifest}" _contents)
 string(REGEX REPLACE "\n" ";" _files "${_contents}")
 
 set(_removed 0)
+set(_failed FALSE)
+set(_failed_files "")
 set(_dirs "")
 
 foreach(_f ${_files})
@@ -26,12 +33,32 @@ foreach(_f ${_files})
     # DESTDIR 用于打包暂存：清单记的是最终路径，加回 DESTDIR 才能指向暂存树
     set(_path "$ENV{DESTDIR}${_f}")
 
-    if(EXISTS "${_path}")
-        message(STATUS "Removing: ${_path}")
-        file(REMOVE "${_path}")
-        math(EXPR _removed "${_removed} + 1")
-    else()
+    if(NOT EXISTS "${_path}")
         message(STATUS "Not found, skipped: ${_path}")
+        get_filename_component(_dir "${_path}" DIRECTORY)
+        list(APPEND _dirs "${_dir}")
+        continue()
+    endif()
+
+    # 【删除之后必须再确认一次】。
+    #
+    # file(REMOVE) 失败时是【完全静默的】：不报错、不设错误码、不中止脚本。
+    # 所以只在删除【前】打印 "Removing" 是不够的 —— 那样"报告删了 18 个文件、
+    # 实际一个都没删"是完全可能的。而原因往往只是忘了 sudo（安装前缀下的文件
+    # 属于 root 时，删除需要的是目录的写权限）。
+    #
+    # 这种失败特别难查：脚本说成功，随后的 cmake --install 又对大部分文件说
+    # "Up-to-date"，于是你面对的是一个"卸载过了却还在"的状态，无从下手。
+    # 相比之下"删了一半"反而是好处理的 —— 它会立刻报错。
+    file(REMOVE "${_path}")
+
+    if(EXISTS "${_path}")
+        message(WARNING "删除失败: ${_path}")
+        list(APPEND _failed_files "${_path}")
+        set(_failed TRUE)
+    else()
+        message(STATUS "Removed: ${_path}")
+        math(EXPR _removed "${_removed} + 1")
     endif()
 
     get_filename_component(_dir "${_path}" DIRECTORY)
@@ -56,11 +83,34 @@ foreach(_d ${_dirs})
     # 也不能删掉别人后来放进去的东西。
     file(GLOB _leftover "${_d}/*" "${_d}/.[!.]*")
     if(_leftover STREQUAL "")
-        message(STATUS "Removing empty dir: ${_d}")
         file(REMOVE_RECURSE "${_d}")
+        if(EXISTS "${_d}")
+            message(WARNING "删除目录失败: ${_d}")
+            set(_failed TRUE)
+        else()
+            message(STATUS "Removing empty dir: ${_d}")
+        endif()
     else()
         message(STATUS "Keeping non-empty dir: ${_d}")
     endif()
 endforeach()
+
+# 【以非零退出码结束】。
+#
+# 不这样做的话，"有文件没删掉"只是一个 WARNING —— 脚本返回 0，
+# 在 CI 里或者 `&&` 链里会被当成成功，然后你在一个半删的安装前缀上继续干活。
+if(_failed)
+    string(REPLACE ";" "\n    " _failed_list "${_failed_files}")
+    # 注意不要在消息里放空行 —— CMake 给多行 message 的每一行都加 2 空格
+    # 缩进（空行也加），于是一行 "  " 会出现在段落之间，看起来像乱码。
+    message(FATAL_ERROR
+        "卸载【未完成】，以下文件没能删除：\n"
+        "    ${_failed_list}\n"
+        "最常见的原因是权限 —— 安装前缀下的文件属于 root 时，卸载也需要 sudo：\n"
+        "    sudo cmake -P ${CMAKE_CURRENT_LIST_FILE}\n"
+        "本脚本可重入：直接重跑即可，已经删掉的会被跳过（Not found, skipped）。\n"
+        "想从根上避免这类问题，可以换成当前用户可写的安装前缀：\n"
+        "    cmake -S <src> -B <build> -DCMAKE_INSTALL_PREFIX=$HOME/.local")
+endif()
 
 message(STATUS "bthread_pool uninstall finished: ${_removed} file(s) removed")
