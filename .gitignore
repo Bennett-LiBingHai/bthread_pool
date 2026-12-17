@@ -17,6 +17,7 @@ cmake_install.cmake
 # ---------- 编辑器 / IDE ----------
 .vscode/
 .idea/
+.cache/
 *.swp
 *.swo
 *~
