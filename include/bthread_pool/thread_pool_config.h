@@ -14,8 +14,8 @@ struct ThreadPoolConfig
     /// 核心线程数（默认留一个核给主线程、时间轮和监控线程；配合其他项目使用时建议按需调小）
     size_t core_threads = std::max(1u, std::thread::hardware_concurrency() - 1);
 
-    /// 最大线程数（弹性扩容上限，默认为核心线程数，非IO密集任务无意义）
-    size_t max_threads = core_threads;
+    /// 最大线程数（弹性扩容上限；0 表示与 core_threads 相同，构造时自动填充）
+    size_t max_threads = 0;
 
     /// 全局队列容量
     size_t queue_capacity = 1024;

@@ -320,7 +320,7 @@ Worker 在 `run_loop()` 入口设置 `tls_current_worker_ = this`，退出时清
 ```cpp
 struct ThreadPoolConfig {
     size_t core_threads;                          // 核心线程数（默认 CPU 核数 -1）
-    size_t max_threads;                           // 最大线程数（默认 = core_threads）
+    size_t max_threads;                           // 最大线程数（默认 0，表示与 core_threads 相同）
     size_t queue_capacity = 1024;                 // 全局队列容量
     size_t local_queue_capacity = 256;            // 本地队列容量
     size_t batch_size = 64;                       // 批量拉取任务数

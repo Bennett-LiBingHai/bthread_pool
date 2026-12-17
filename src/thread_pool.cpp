@@ -40,6 +40,8 @@ ThreadPool::ThreadPool(const ThreadPoolConfig& config)
         event_.notify_one();
     })
 {
+    if (config_.max_threads == 0)
+        config_.max_threads = config_.core_threads;
     validate_config(config_);
     create_workers();
     last_scale_time_ = std::chrono::steady_clock::now();
