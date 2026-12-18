@@ -216,8 +216,9 @@ TEST(ThreadPoolTest, DelayedWithPriorityTaskExecutes)
     ThreadPool pool(config);
 
     std::atomic<int> value{0};
-    auto fut = pool.submit_delayed_with_priority(std::chrono::milliseconds(100), Priority::High,
-                                                 [&] { value.store(7, std::memory_order_release); });
+    auto fut =
+        pool.submit_delayed_with_priority(std::chrono::milliseconds(100), Priority::High,
+                                          [&] { value.store(7, std::memory_order_release); });
 
     fut.get();
     EXPECT_EQ(value.load(), 7);

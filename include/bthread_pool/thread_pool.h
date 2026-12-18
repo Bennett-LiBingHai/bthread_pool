@@ -255,9 +255,9 @@ public:
     /// @param args     参数
     /// @return OneshotFuture
     template <typename F, typename... Args>
-    [[nodiscard]] auto submit_delayed_with_priority(std::chrono::milliseconds delay,
-                                                    Priority priority, F&& func, Args&&... args)
-        -> OneshotFuture<std::invoke_result_t<F, Args...>>
+    [[nodiscard]] auto
+    submit_delayed_with_priority(std::chrono::milliseconds delay, Priority priority, F&& func,
+                                 Args&&... args) -> OneshotFuture<std::invoke_result_t<F, Args...>>
     {
         using R = std::invoke_result_t<F, Args...>;
 
