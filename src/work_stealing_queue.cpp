@@ -1,5 +1,7 @@
 #include "bthread_pool/work_stealing_queue.h"
 
+#include <cstddef>
+
 namespace BThreadPool
 {
 WorkStealingQueue::WorkStealingQueue(size_t capacity)
@@ -30,7 +32,9 @@ bool WorkStealingQueue::push(Task task) noexcept
     size_t h = head_.load(std::memory_order_acquire);
     // 判满阈值 capacity_ - 1：防止 tail_ == head_ + capacity_ 时 push 和 steal
     // 映射到同一物理槽位，导致 owner destroy() 与 thief move_to() 并发破坏 vtable。
-    if (t - h >= capacity_ - 1)
+    // 用有符号差值判满：模 2^64 的减法在计数器回绕后仍正确，
+    // 差值恒被容量约束，转成 ptrdiff_t 不会被误判。
+    if (static_cast<ptrdiff_t>(t - h) >= static_cast<ptrdiff_t>(capacity_ - 1))
     {
         return false;  // 满
     }
@@ -56,15 +60,17 @@ std::optional<Task> WorkStealingQueue::pop() noexcept
     // release：声明占用该 slot，thief 的 acquire 能看到 tail 回退
     tail_.store(t, std::memory_order_release);
 
-    //2.读取当前 head_ 值，分三种情况处理
+    //2.读取当前 head_ 值，用有符号差值判断剩余元素数（回绕安全，
+    //   且能正确表示 thief 推进 head 导致的瞬时负数）
     h = head_.load(std::memory_order_acquire);
-    //2.1.若 tail_ > head_：队列元素数量大于 1，直接返回 tail_ 位置的元素，无竞争
-    if (h < t)
+    ptrdiff_t remaining = static_cast<ptrdiff_t>(t - h);
+    //2.1.若剩余元素数大于 1，直接返回 tail_ 位置的元素，无竞争
+    if (remaining > 0)
     {
         return std::move(buffer_[t & mask_]);
     }
-    //2.2.若 tail_ == head_：队列仅剩最后一个元素，需与窃取线程 CAS 竞争
-    if (h == t)
+    //2.2.若剩余元素数为 0：队列仅剩最后一个元素，需与窃取线程 CAS 竞争
+    if (remaining == 0)
     {
         if (head_.compare_exchange_strong(h, h + 1, std::memory_order_acq_rel,
                                           std::memory_order_relaxed))
@@ -82,7 +88,7 @@ std::optional<Task> WorkStealingQueue::pop() noexcept
         return std::nullopt;
     }
 
-    //2.3.若 tail_ < head_：队列为空，恢复 tail_ 原值并返回空
+    //2.3.若剩余元素数为负：队列为空（或瞬时 head > tail），恢复 tail_ 原值并返回空
     tail_.store(t + 1, std::memory_order_release);
     return std::nullopt;
 }
@@ -91,10 +97,10 @@ std::optional<Task> WorkStealingQueue::pop() noexcept
 
 std::optional<Task> WorkStealingQueue::steal() noexcept
 {
-    //1.读取当前 head_，tail_，若 head_ >= tail_：队列为空，返回空
+    //1.读取当前 head_，tail_，若剩余元素数 <= 0：队列为空，返回空
     size_t h = head_.load(std::memory_order_acquire);
     size_t t = tail_.load(std::memory_order_acquire);
-    if (h >= t)
+    if (static_cast<ptrdiff_t>(t - h) <= 0)
     {
         return std::nullopt;  // 空（或瞬时 head > tail，重试即可）
     }
@@ -116,8 +122,9 @@ size_t WorkStealingQueue::size() const noexcept
 {
     size_t t = tail_.load(std::memory_order_relaxed);
     size_t h = head_.load(std::memory_order_relaxed);
-    // 无符号减法：即使 head/tail 增长到 2^64-1 后回绕，差值也正确
-    return (t >= h) ? (t - h) : 0;
+    // 模 2^64 的有符号差值：即使 head/tail 回绕，差值仍然正确
+    ptrdiff_t d = static_cast<ptrdiff_t>(t - h);
+    return d > 0 ? static_cast<size_t>(d) : 0;
 }
 
 bool WorkStealingQueue::empty() const noexcept

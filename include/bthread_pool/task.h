@@ -9,8 +9,10 @@ namespace BThreadPool
 {
 /// 任务类 — SBO 类型擦除替代 std::function
 ///
-/// 48 字节 SBO buffer 覆盖绝大多数 lambda：
-///   - 捕获 2 个指针 + 1 个 int 的 lambda 约 40 字节 → SBO 命中，零堆分配
+/// 64 字节 SBO buffer 覆盖绝大多数 lambda：
+///   - submit 包装的闭包 = OneshotPromise(shared_ptr 16B) + func + args + 虚表指针 8B
+///   - 常见 lambda（捕获 2 指针 + 1 小值）+ promise ≈ 48-64 字节 → SBO 命中，零堆分配
+///   - std::function（32B）作为 func 传入时 Model ≈ 56 字节 → 仍命中（旧 48B 会溢出）
 ///   - 超 SBO 的调用对象走堆分配
 ///
 /// is_sbo_ 标志（而非 ptr_==buffer_ 指针比较）决定析构时是否释放内存：
@@ -20,8 +22,9 @@ namespace BThreadPool
 /// 延迟调度由 TimeWheel 负责，Task 不携带 execute_time。
 class Task
 {
-    /// SBO 缓冲区大小，覆盖常见 lambda（2 指针 + 1-2 小值 ≈ 32-48 字节）
-    static constexpr size_t SBO_SIZE = 48;
+    /// SBO 缓冲区大小，覆盖常见 lambda 与捕获了 OneshotPromise 的 submit 闭包
+    /// （promise 16B + 调用对象 + 参数 + 虚表指针 8B ≤ 64）
+    static constexpr size_t SBO_SIZE = 64;
 
     // ========== 类型擦除骨架 ==========
 

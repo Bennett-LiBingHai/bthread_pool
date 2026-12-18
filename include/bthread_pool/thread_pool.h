@@ -32,7 +32,7 @@ namespace BThreadPool
 ///   - 时间轮延迟调度（submit_delayed）
 ///   - OneshotPromise（1 次堆分配，futex 同步）替代 std::promise
 ///   - 批量提交（submit_batch，fire-and-forget）
-///   - SBO 类型擦除 Task（48 字节缓冲，lambda 常在栈上）
+///   - SBO 类型擦除 Task（64 字节缓冲，lambda 常在栈上）
 ///   - EventCount 唤醒（futex 实现，空闲时无内核切换）
 ///
 /// 使用示例：
@@ -74,7 +74,7 @@ public:
     /// @param func  可调用对象
     /// @param args  参数
     /// @return OneshotFuture，调用方可阻塞等待结果
-    /// @throws std::runtime_error 如果线程池未运行或队列满
+    /// @throws NotRunning 如果线程池未运行；QueueFull 如果队列满
     template <typename F, typename... Args>
     [[nodiscard]] auto submit(F&& func,
                               Args&&... args) -> OneshotFuture<std::invoke_result_t<F, Args...>>
@@ -244,6 +244,59 @@ public:
         return future;
     }
 
+    /// 提交带优先级的延迟任务：到期后按 priority 进入调度队列。
+    /// 时间轮精度与有效范围同 submit_delayed（粒度 time_wheel_tick_ms，窗口
+    /// time_wheel_slots × time_wheel_tick_ms）。
+    /// @tparam F    可调用对象类型
+    /// @tparam Args 参数类型
+    /// @param delay    延迟时长
+    /// @param priority 任务优先级
+    /// @param func     可调用对象
+    /// @param args     参数
+    /// @return OneshotFuture
+    template <typename F, typename... Args>
+    [[nodiscard]] auto submit_delayed_with_priority(std::chrono::milliseconds delay,
+                                                    Priority priority, F&& func, Args&&... args)
+        -> OneshotFuture<std::invoke_result_t<F, Args...>>
+    {
+        using R = std::invoke_result_t<F, Args...>;
+
+        if (!running_.load(std::memory_order_acquire))
+        {
+            throw NotRunning{};
+        }
+
+        OneshotPromise<R> promise;
+        auto future = promise.get_future();
+
+        auto callable = [promise = std::move(promise), func = std::forward<F>(func),
+                         ... args = std::forward<Args>(args)]() mutable {
+            try
+            {
+                if constexpr (std::is_void_v<R>)
+                {
+                    func(std::forward<Args>(args)...);
+                    promise.set_value();
+                }
+                else
+                {
+                    promise.set_value(func(std::forward<Args>(args)...));
+                }
+            }
+            catch (...)
+            {
+                promise.set_exception(std::current_exception());
+            }
+        };
+
+        uint64_t id = next_task_id_.fetch_add(1, std::memory_order_relaxed);
+        Task task(id, std::move(callable), priority);
+
+        total_submitted_.fetch_add(1, std::memory_order_relaxed);
+        time_wheel_.add_task(delay, std::move(task));
+        return future;
+    }
+
     // ========== 批量提交（省略 promise/future，纯 fire-and-forget）==========
 
     /// 批量提交任务，不返回 future。
@@ -252,7 +305,7 @@ public:
     /// @tparam Iterator  前向迭代器，解引用得到可调用对象（void()）
     /// @param first      起始迭代器
     /// @param last       结束迭代器
-    /// @throws std::runtime_error 如果线程池未运行或队列满
+    /// @throws NotRunning 如果线程池未运行；QueueFull 如果队列满
     template <typename Iterator>
     void submit_batch(Iterator first, Iterator last)
     {
@@ -352,7 +405,7 @@ private:
     std::chrono::steady_clock::time_point last_scale_time_;  // 上次扩缩时间（冷却用）
 
     // ---- 统计计数器 ----
-    // 统计计数器（非原子：只需近似值，避免 LOCK XADD 的 cache line 弹跳）
+    // 统计计数器（atomic + relaxed：只需近似值，放松内存序降低同步开销）
     std::atomic<uint64_t> total_submitted_{0};
     std::atomic<uint64_t> total_completed_{0};
     std::atomic<uint64_t> total_rejected_{0};

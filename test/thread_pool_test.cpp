@@ -209,6 +209,20 @@ TEST(ThreadPoolTest, DelayedTaskWithPriority)
     EXPECT_EQ(value.load(), 42);
 }
 
+TEST(ThreadPoolTest, DelayedWithPriorityTaskExecutes)
+{
+    ThreadPoolConfig config;
+    config.core_threads = 2;
+    ThreadPool pool(config);
+
+    std::atomic<int> value{0};
+    auto fut = pool.submit_delayed_with_priority(std::chrono::milliseconds(100), Priority::High,
+                                                 [&] { value.store(7, std::memory_order_release); });
+
+    fut.get();
+    EXPECT_EQ(value.load(), 7);
+}
+
 // ============================================================
 // 优雅停止 vs 快速停止
 // ============================================================

@@ -25,10 +25,10 @@ struct ThreadPoolStats
     /// 全局队列当前任务数
     uint64_t global_queue_size = 0;
 
-    /// 当前活跃工作线程数
+    /// 当前正在运行的工作线程数（含空闲等待的）
     uint64_t active_workers = 0;
 
-    /// 当前工作线程总数（含空闲）
+    /// 已创建的工作线程总数（含已停止的）
     uint64_t total_workers = 0;
 
     /// submit_batch 调用次数

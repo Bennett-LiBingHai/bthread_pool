@@ -52,6 +52,7 @@ bool EventCount::wait_for(uint32_t expected, std::chrono::microseconds timeout) 
 
 void EventCount::wake_one() noexcept
 {
+    //调用SYS_futex系统调用(等待者绑定的地址、进程私有FUTEX(FUTEX_WAKE多进程共享),最多唤醒个数,超时时间),FUTEX_WAIT是等待
     syscall(SYS_futex, reinterpret_cast<uint32_t*>(&count_), FUTEX_WAKE_PRIVATE, 1, nullptr,
             nullptr, 0);
 }
@@ -62,6 +63,7 @@ void EventCount::wake_all() noexcept
             nullptr, 0);
 }
 
+//count_不等于expected(只有唤醒操作才会改变count_) 或超时 才会返回
 bool EventCount::wait_internal(uint32_t expected, std::chrono::microseconds* timeout) noexcept
 {
     for (;;)

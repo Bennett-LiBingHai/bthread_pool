@@ -13,8 +13,8 @@
 | 任务队列 | 全局 mutex + 单队列 | 全局 MPMC 无锁队列 + 每 worker 三级 SPSC 本地队列 |
 | 结果传递 | std::promise (2 次堆分配 + mutex + condvar) | OneshotPromise (1 次堆分配 + futex EventCount) |
 | 同步原语 | mutex + condition_variable | EventCount (Linux futex / Windows WaitOnAddress) |
-| 类型擦除 | std::function (必然堆分配) | SBO Task (48 字节内联，覆盖大多数 lambda) |
-| 统计计数器 | std::atomic (LOCK XADD, cache line 弹跳) | 普通 uint64_t (近似值，零竞争) |
+| 类型擦除 | std::function (必然堆分配) | SBO Task (64 字节内联，覆盖大多数 lambda) |
+| 统计计数器 | std::atomic（默认 seq_cst） | std::atomic<uint64_t> + relaxed 内存序（仅需近似值） |
 | 唤醒策略 | 每次 submit 都 notify | notify_threshold 门控，减少无效 syscall |
 
 ### 1.3 适用场景
@@ -32,7 +32,7 @@
 
 | 层级 | 职责 | 核心模块 |
 |------|------|----------|
-| 接口层 | 对外统一 API，模板化任务提交 | `thread_pool.h`（submit / submit_with_priority / submit_delayed / submit_batch） |
+| 接口层 | 对外统一 API，模板化任务提交 | `thread_pool.h`（submit / submit_with_priority / submit_delayed / submit_delayed_with_priority / submit_batch） |
 | 调度核心层 | 任务分发、工作窃取、弹性扩缩容、三级优先级 | `worker_thread.h`、`thread_pool.cpp`（monitor_loop） |
 | 执行层 | 线程生命周期、三级本地队列、空闲策略 | `worker_thread.cpp`、`work_stealing_queue.h` |
 | 基础设施层 | 无锁数据结构、时间轮、同步原语 | `mpmc_queue.h`、`event_count.h`、`oneshot_promise.h`、`time_wheel.h`、`task.h` |
@@ -86,7 +86,7 @@
 **任务执行流程：**
 1. Worker 从本地队列取任务（高优先 → 普通 → 低优，带饥饿防护）
 2. 本地队列空时，从全局队列批量拉取（`batch_size=64`）并按优先级分发到三个本地队列
-3. 全局队列也为空时，按优先级从其他 worker 窃取（每次最多检查 `steal_max_peers` 个 peer）
+3. 全局队列也为空时，按优先级从其他 worker 窃取（每个优先级最多检查 `steal_max_peers` 个 peer）
 4. 取不到任务时进入空闲等待（根据 IdleMode 选不同策略）
 
 **空闲与退出流程：**
@@ -102,7 +102,7 @@
 **设计目标：** 替代 `std::function`，对小 lambda 零堆分配，对超大可调用对象自动退化为堆分配。
 
 **SBO（Small Buffer Optimization）：**
-- 48 字节内联缓冲区（`alignas(max_align_t) char buffer_[48]`），覆盖绝大多数 lambda（2 指针 + 1-2 小值 ≈ 32-48 字节）
+- 64 字节内联缓冲区（`alignas(max_align_t) char buffer_[64]`）。submit 包装的闭包由 `OneshotPromise`（`shared_ptr` 16B）+ 调用对象 + 参数 + `Model` 虚表指针 8B 组成：常见 lambda（捕获 2 指针 + 1 小值）约 48-64 字节可命中；直接传入 `std::function`（32B）时 `Model` ≈ 56 字节也能命中（48B 缓冲区下会溢出到堆）
 - Concept/Model 类型擦除模式：`Concept` 为抽象接口（`invoke()` + `move_to()`），`Model<F>` 为具体实现
 - `is_sbo_` 布尔标志（非 `ptr_ == buffer_` 指针比较）决定析构行为：移动后 source 的 `is_sbo_` 保持原值，避免析构时对已移走 buffer 调用 `operator delete`
 
@@ -144,7 +144,7 @@ if constexpr (sizeof(Model<F>) <= SBO_SIZE && alignof(Model<F>) <= alignof(max_a
 
 - **创建：** ThreadPool 构造时创建核心线程（worker_id 从 1 开始），`workers_` 预分配 `max_threads` 容量防止后续扩容时 vector 重分配导致 `worker_ptrs_` 裸指针失效
 - **扩容：** `add_worker()` 优先复用已停止的 worker 槽位（调用 `start()` 重启），无可用槽位时才创建新实例
-- **缩容：** `try_scale_down()` 对非核心线程设置 `request_stop()` + `event_.notify_all()` + `join()`，不从 vector 中移除，保留槽位供后续复用
+- **缩容：** `try_scale_down()` 只针对非核心、当前未在执行且 `idle_duration() ≥ idle_timeout` 的活跃线程，通过 `stop_one_worker(worker, true)` 依次设 `drain_on_exit_` → `request_stop()` → `event_.notify_all()` → `join()`，不从 vector 中移除，保留槽位供后续扩容复用
 - **优雅停止：** 先设 `drain_on_exit_` → 再设 `running_=false` → `event_.notify_all()` → join。Worker 退出循环后清空本地三个队列中的剩余任务
 
 #### 3.3.2 三级空闲策略
@@ -176,7 +176,7 @@ if constexpr (sizeof(Model<F>) <= SBO_SIZE && alignof(Model<F>) <= alignof(max_a
 #### 3.4.2 工作窃取（steal_by_priority）
 
 - **窃取顺序：** 高优 → 普通 → 低优，任一优先级成功即返回
-- **范围限制：** 每轮最多检查 `steal_max_peers`（默认 5）个 peer，避免遍历所有 worker 的 CAS 开销
+- **范围限制：** 按高→普通→低顺序，每个优先级最多检查 `steal_max_peers`（默认 5）个 peer，避免遍历所有 worker 的 CAS 开销
 - **时间局部性：** `steal_round_` 记录上次窃取位置，下一轮从此 +1 开始，利用热点 peer
 - **窃取粒度：** 每次窃取 1 个任务（而非批量），减少任务迁移开销
 
@@ -190,6 +190,7 @@ if constexpr (sizeof(Model<F>) <= SBO_SIZE && alignof(Model<F>) <= alignof(max_a
 #### 3.4.4 通知优化
 
 - `notify_threshold`（默认 4）：仅在入队后 `global_queue_.size() ∈ (0, threshold]` 时 `notify_one()`。队列已有积压时 worker 必然在忙，无需 syscall
+- 时间轮到期回调把任务推入全局队列后也会调用 `event_.notify_one()`
 - 极偶尔漏唤醒最多让 worker 多等一个 EventCount timeout（100μs~1ms），远小于 syscall 开销
 
 ### 3.5 生命周期管理
@@ -254,9 +255,9 @@ void wait() {
 
 ### 3.9 监控统计
 
-统计计数器全部使用普通 `uint64_t`（非原子），避免 `LOCK XADD` 指令的 cache line 弹跳。这些值仅需近似准确，偶尔丢 1-2 次更新对诊断无影响。
+统计计数器使用 `std::atomic<uint64_t>`，所有更新走 `fetch_add(..., std::memory_order_relaxed)`、读取走 `load(std::memory_order_relaxed)`。这些值仅需近似准确，放松内存序可在不牺牲正确性的前提下降低同步代价。`get_stats()` 在 `workers_mtx_` 保护下遍历 worker 列表统计 `active_workers`（当前正在运行的）与 `total_workers`（所有已创建的，含已停止的）。
 
-唯一保持原子的是 `next_task_id_`：必须生成全局唯一 task id。
+`next_task_id_` 同样使用 relaxed 递增：原子性保证全局唯一 task id，单调性由 `fetch_add` 保证。
 
 ```cpp
 struct ThreadPoolStats {
@@ -288,9 +289,9 @@ struct ThreadPoolStats {
 2. **数据局部性：** 本地队列 LIFO 优先执行最近入队的任务，CPU L1/L2 缓存热度最高
 3. **冷热分离：** SharedState 中 `ready_` 在 `wait()` 快速路径中被频繁访问，与 `event_`（冷数据，仅在阻塞时访问）分属不同 cache line
 
-### 4.3 无竞争统计
+### 4.3 统计计数器
 
-统计计数器使用普通 `uint64_t`，worker 通过非拥有裸指针直接 `(*counter)++`。代价是偶尔丢 1-2 次更新，收益是消除多核同时写入同一 cache line 导致的 ~100 cycle 弹跳惩罚。
+统计计数器统一使用 `std::atomic<uint64_t>` + `memory_order_relaxed` 累加。`relaxed` 保证原子性（无数据竞争、不丢更新计数）但不强制内存序，是统计类计数器的标准写法。只有 `next_task_id_` 的单调唯一性语义对值有要求，同样用 relaxed 递增即可满足。
 
 ### 4.4 enqueue_task 无锁化
 
@@ -307,7 +308,7 @@ Worker 在 `run_loop()` 入口设置 `tls_current_worker_ = this`，退出时清
 
 ### 4.5 异常安全保障
 
-- 每个 Task 执行外层包裹 try-catch（在 `submit()` 的 lambda 中），异常写入 `OneshotPromise::set_exception()`，不终止 worker 线程
+- 每个 Task 执行外层包裹 try-catch（在 `submit()` 的 lambda 中），异常写入 `OneshotPromise::set_exception()`，不终止 worker 线程；`Task::operator()` 自身还有 catch-all 作为最后防线（打印到 `std::cerr` 并吞掉异常）
 - 队列操作、线程创建等关键节点设置异常兜底，构造失败时已分配资源完整释放
 - 析构函数保证不抛出异常
 
@@ -319,21 +320,23 @@ Worker 在 `run_loop()` 入口设置 `tls_current_worker_ = this`，退出时清
 
 ```cpp
 struct ThreadPoolConfig {
-    size_t core_threads;                          // 核心线程数（默认 CPU 核数 -1）
-    size_t max_threads;                           // 最大线程数（默认 0，表示与 core_threads 相同）
+    size_t core_threads = std::max(1u, std::thread::hardware_concurrency() - 1);
+    size_t max_threads = 0;                       // 0 表示与 core_threads 相同（构造时自动填充）
     size_t queue_capacity = 1024;                 // 全局队列容量
     size_t local_queue_capacity = 256;            // 本地队列容量
-    size_t batch_size = 64;                       // 批量拉取任务数
+    size_t batch_size = 64;                       // 批量拉取任务数，须 ≤ local_queue_capacity/2
     bool enable_work_stealing = true;             // 是否启用工作窃取
     IdleMode idle_mode = IdleMode::Balanced;      // 空闲策略
     size_t time_wheel_slots = 60;                 // 时间轮槽数
     size_t time_wheel_tick_ms = 100;              // 时间轮每槽毫秒数
-    std::chrono::milliseconds scale_cooldown{5000};   // 扩缩容冷却时间
-    std::chrono::milliseconds idle_timeout{30000};    // 非核心线程空闲超时
+    std::chrono::milliseconds scale_cooldown = std::chrono::seconds(5);   // 扩缩容冷却时间
+    std::chrono::milliseconds idle_timeout = std::chrono::seconds(30);    // 非核心线程空闲超时
     size_t notify_threshold = 4;                  // 通知阈值
-    size_t steal_max_peers = 5;                   // 每次窃取最多检查 peer 数
+    size_t steal_max_peers = 5;                   // 每次窃取每个优先级最多检查 peer 数
 };
 ```
+
+构造时会校验配置，非法配置抛 `InvalidConfig`（不做静默修正）：各容量/阈值/时间参数必须 > 0，`max_threads ≥ core_threads`，`batch_size ∈ (0, local_queue_capacity/2]`。
 
 ### 5.2 核心 API
 
@@ -359,6 +362,12 @@ public:
                                       F&& func, Args&&... args)
         -> OneshotFuture<std::invoke_result_t<F, Args...>>;
 
+    // 提交带优先级的延迟任务
+    template <typename F, typename... Args>
+    [[nodiscard]] auto submit_delayed_with_priority(std::chrono::milliseconds delay,
+                                                    Priority priority, F&& func, Args&&... args)
+        -> OneshotFuture<std::invoke_result_t<F, Args...>>;
+
     // 批量提交（fire-and-forget，不返回 future）
     template <typename Iterator>
     void submit_batch(Iterator first, Iterator last);
@@ -378,6 +387,16 @@ public:
     ThreadPool& operator=(ThreadPool&&) = delete;
 };
 ```
+
+异常层次（均在 `BThreadPool` 命名空间，基类 `Exception : std::runtime_error`，调用方一个 catch 可兜住全部）：
+
+| 异常 | 触发条件 |
+|------|----------|
+| `QueueFull` | 全局队列已满，重试约 100ms 后仍无法入队（背压信号，可稍后重试） |
+| `NotRunning` | 线程池已停止，不再接受新任务 |
+| `InvalidConfig` | 构造参数校验失败 |
+
+任务本身抛出的异常由 `submit` 的包装 lambda 捕获并写入 `OneshotPromise::set_exception()`，在 `OneshotFuture::get()` 时重新抛出。
 
 ### 5.3 使用示例
 
@@ -435,11 +454,11 @@ int main() {
 |--------|------|-------------|
 | 工作窃取 + 本地无锁队列 | Chase-Lev SPSC，LIFO 缓存热度 | 短任务吞吐提升 3-8 倍 |
 | OneshotPromise | 1 次堆分配 + futex，vs std::promise 2 次 + mutex+condvar | 单线程提交 +45% 吞吐（1.3M→1.9M ops/s） |
-| SBO 任务封装 | 48 字节内联，lambda 零堆分配 | 单任务调度开销降低 40-60% |
+| SBO 任务封装 | 64 字节内联，lambda 零堆分配 | 单任务调度开销降低 40-60% |
 | 缓存行对齐 | head_/tail_/count_ 各占独立 cache line | 多核并发性能提升 30-100% |
-| 统计计数器 | relaxed 原子累加，代价同普通 `LOCK XADD` 且无数据竞争 | 多 worker 并发统计不丢更新 |
+| 统计计数器 | `std::atomic` + relaxed 累加 | 多 worker 并发统计不丢更新，且避免 seq_cst 的额外开销 |
 | notify_threshold 门控 | 队列非空时不 notify，减少无效 syscall | 高负载下 syscall 减少 90%+ |
-| steal_max_peers 限制 | 每轮最多查 5 个 peer，非全部遍历 | 窃取尝试 CAS 开销降低 60%+ |
+| steal_max_peers 限制 | 每个优先级最多查 5 个 peer，非全部遍历 | 窃取尝试 CAS 开销降低 60%+ |
 | 批量拉取 (batch_size=64) | 一次从全局队列取多个，摊销 MPMC CAS | 全局队列操作次数减少 ~98% |
 
 ### 6.2 实测基准
@@ -469,6 +488,7 @@ bthread_pool/
 │       ├── thread_pool.h        # 主接口头文件（submit 模板）
 │       ├── thread_pool_config.h # 配置结构体
 │       ├── thread_pool_stats.h  # 统计信息结构体
+│       ├── exception.h          # 异常层次（Exception / QueueFull / NotRunning / InvalidConfig）
 │       ├── task.h               # SBO 类型擦除 Task
 │       ├── oneshot_promise.h    # OneshotPromise / OneshotFuture
 │       ├── worker_thread.h      # 工作线程
@@ -488,13 +508,20 @@ bthread_pool/
 │   ├── time_wheel.cpp
 │   └── event_count.cpp          # 平台后端：futex / WaitOnAddress / CV 兜底
 ├── test/
-│   ├── *_test.cpp               # Google Test 单元测试
+│   ├── task_test.cpp
+│   ├── mpmc_queue_test.cpp
+│   ├── work_stealing_queue_test.cpp
+│   ├── event_count_test.cpp
+│   ├── time_wheel_test.cpp
+│   ├── thread_pool_test.cpp     # ThreadPool 集成测试
 │   └── thread_pool_benchmark.cpp # 性能基准测试（手写，无第三方框架）
 ├── cmake/
-│   └── bthread_poolConfig.cmake.in # find_package 包配置模板
+│   ├── bthread_poolConfig.cmake.in # find_package 包配置模板
+│   └── cmake_uninstall.cmake.in    # uninstall 目标模板
 ├── docs/
 │   ├── system-design.md         # 本架构文档
 │   └── milestones.md
+├── README.md
 ├── .github/workflows/ci.yml
 ├── .clang-format / .clang-tidy / .pre-commit-config.yaml
 └── CMakeLists.txt
@@ -513,10 +540,10 @@ bthread_pool/
 
 | 平台 | 同步原语 | 编译器 |
 |------|----------|--------|
-| Linux x86_64 | futex (FUTEX_WAIT_PRIVATE) | GCC 9+, Clang 12+ |
-| Linux ARM64 | futex | GCC 9+, Clang 12+ |
-| Windows x86_64 | WaitOnAddress | MSVC 2019+ |
-| macOS / 其他 | condition_variable 兜底 | Clang |
+| Linux x86_64 | futex (FUTEX_WAIT_PRIVATE) | GCC 13 / Clang 18（CI 验证） |
+| Linux ARM64 | futex | 同上（代码路径相同，未在 CI 覆盖） |
+| Windows x86_64 | WaitOnAddress | MSVC 2019+（未在 CI 覆盖） |
+| macOS / 其他 | condition_variable 兜底 | Clang（未在 CI 覆盖） |
 
 `_mm_pause()` / `yield` 指令在编译期做平台适配，不支持的平台自动降级为空操作。
 
@@ -526,17 +553,18 @@ bthread_pool/
 
 ### 8.1 单元测试
 
-覆盖模块：Task SBO 构造/移动、WorkStealingQueue push/pop/steal、MPMCQueue 多生产者/消费者、OneshotPromise set_value/get/wait/exception、ThreadPool submit/get/stats、submit_batch、submit_with_priority、shutdown/shutdown_now、弹性扩缩容。
+使用 Google Test，按模块分文件：Task（SBO 构造/移动/调用/优先级）、WorkStealingQueue（push/pop/steal/容量边界）、MPMCQueue（多生产者/多消费者/批量出队）、EventCount（prepare_wait/wait/notify/超时）、TimeWheel（槽位计算/到期回调/stop 与 stop_now）、ThreadPool 集成测试（submit/get、异常传播、submit_batch、submit_with_priority、submit_delayed、shutdown/shutdown_now、弹性扩缩容、统计）。OneshotPromise 通过 ThreadPool 集成测试间接覆盖。
 
 ### 8.2 性能基准
 
-测试维度：单线程提交吞吐、多 worker 扩展性、不同任务粒度、工作窃取效率、批量提交吞吐。使用 Google Benchmark，版本迭代做性能回归对比。
+测试维度：单线程提交吞吐、多 worker 扩展性、不同任务粒度、工作窃取效率、批量提交吞吐。使用手写基准程序 `bench_thread_pool`（不依赖 Google Benchmark），版本迭代做性能回归对比。
 
-### 8.3 稳定性
+### 8.3 持续集成与稳定性
 
+- GitHub Actions：pre-commit 文本/格式检查；GCC 13 与 Clang 18 × Debug/Release 编译与单测；
+  单独的 TSan、ASan、UBSan job；clang-tidy 静态分析（warnings-as-errors）
+- 内存检测：ASan/UBSan 零错误、TSan 零数据竞争为准入标准
 - 长稳测试：持续高并发提交，验证无内存泄漏、无死锁、无数据错乱
-- 异常注入：随机任务抛异常、随机关闭、随机扩容缩容
-- 内存检测：Valgrind / ASAN，零内存错误为准入标准
 
 ---
 

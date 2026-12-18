@@ -2,6 +2,13 @@
 
 从基础功能到极致性能，共六个里程碑。每个里程碑产出可编译、可运行、可验证的代码。
 
+> 说明：本文档记录各里程碑当时的实现计划与阶段代码片段（如命名空间迁移前叫 `thread_pool`）。
+> 最终对外接口、配置默认值、异常层次与目录结构以源码和 [system-design.md](system-design.md) 为准；
+> 文末「最终形态」两节已同步为当前仓库实际状态。
+>
+> 完成状态：M1–M5 与 M6 的 SBO 类型擦除、批量提交已落地；M6 的 CPU 亲和、内存池、协程支持未实现
+> （见 system-design.md 第 10 节扩展规划）。
+
 ---
 
 ## 里程碑总览
@@ -1054,7 +1061,7 @@ void ThreadPool::add_worker() {
 
 ```cpp
 class Task {
-    static constexpr size_t SBO_SIZE = 48;  // 覆盖绝大多数 lambda
+    static constexpr size_t SBO_SIZE = 64;  // 覆盖绝大多数 lambda（含 promise 捕获与 std::function）
 
     struct Concept {
         virtual ~Concept() = default;
@@ -1159,7 +1166,7 @@ private:
 
 **收益**：
 - 消除 `std::function` 的类型擦除开销
-- SBO 覆盖 ~95% 的任务 lambda（48 字节内）
+- SBO 覆盖 ~95% 的任务 lambda（64 字节内；由 48 提升而来，以容纳 submit 闭包中的 OneshotPromise 和 std::function）
 - 调用路径：直接函数指针 → Model::invoke → lambda，无虚函数间接跳转外的额外开销
 - 预期单任务调度延迟降低 20-40%
 
@@ -1266,91 +1273,58 @@ auto co_submit(ThreadPool& pool, F&& f, Args&&... args) {
 
 ---
 
-## 配置文件最终版
+## 配置文件（当前实际）
 
-```cmake
-cmake_minimum_required(VERSION 3.20)
-project(thread_pool VERSION 1.0.0 LANGUAGES CXX)
-
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-
-# 编译选项
-if(CMAKE_BUILD_TYPE STREQUAL "Release")
-    add_compile_options(-O3 -DNDEBUG -march=native)
-endif()
-
-find_package(Threads REQUIRED)
-
-# 源文件
-set(SRC_FILES
-    ${CMAKE_SOURCE_DIR}/src/task.cpp
-    ${CMAKE_SOURCE_DIR}/src/work_stealing_queue.cpp
-    ${CMAKE_SOURCE_DIR}/src/mpmc_queue.cpp
-    ${CMAKE_SOURCE_DIR}/src/event_count.cpp
-    ${CMAKE_SOURCE_DIR}/src/worker_thread.cpp
-    ${CMAKE_SOURCE_DIR}/src/thread_pool.cpp
-)
-
-# 静态库
-add_library(thread_pool STATIC ${SRC_FILES})
-target_include_directories(thread_pool PUBLIC include)
-target_link_libraries(thread_pool PUBLIC Threads::Threads)
-
-# 示例
-add_executable(example examples/main.cpp)
-target_link_libraries(example thread_pool)
-
-# 测试（可选）
-option(BUILD_TESTS "Build tests" OFF)
-if(BUILD_TESTS)
-    enable_testing()
-    add_subdirectory(test)
-endif()
-
-# 基准测试（可选）
-option(BUILD_BENCHMARKS "Build benchmarks" OFF)
-if(BUILD_BENCHMARKS)
-    add_subdirectory(benchmark)
-endif()
-```
+实际构建配置见根目录 [CMakeLists.txt](../CMakeLists.txt)：CMake ≥ 3.20、C++20（`target_compile_features(... PUBLIC cxx_std_20)`）、
+静态库 `bthread_pool` + 别名 `bthread_pool::bthread_pool`、`find_package` 导出与 `uninstall` 目标；
+顶层构建默认开启 `BUILD_TESTS`，测试依赖 Google Test。
 
 ---
 
-## 目录结构（最终形态）
+## 目录结构（当前实际）
 
 ```
 thread_pool/
-├── include/
-│   ├── task.h                   # Task 类
-│   ├── thread_pool.h            # ThreadPool 主接口 + submit 模板
-│   ├── thread_pool_config.h     # 配置结构体
-│   ├── thread_pool_stats.h      # 统计结构体
-│   ├── work_stealing_queue.h    # Chase-Lev SPSC 无锁 deque
-│   ├── mpmc_queue.h             # Vyukov Sequence-Cell MPMC 无锁队列
-│   ├── event_count.h            # EventCount 无锁等待/唤醒
-│   ├── worker_thread.h          # 工作线程
-│   ├── idle_mode.h              # 空闲模式枚举
-│   └── priority.h               # 优先级枚举
+├── include/bthread_pool/         # 对外头文件一律带 bthread_pool/ 前缀
+│   ├── thread_pool.h             # ThreadPool 主接口 + submit 模板
+│   ├── thread_pool_config.h      # 配置结构体
+│   ├── thread_pool_stats.h       # 统计结构体
+│   ├── exception.h               # 异常层次
+│   ├── task.h                    # SBO 类型擦除 Task
+│   ├── oneshot_promise.h         # OneshotPromise / OneshotFuture
+│   ├── worker_thread.h           # 工作线程
+│   ├── work_stealing_queue.h     # Chase-Lev SPSC 无锁 deque
+│   ├── mpmc_queue.h              # Vyukov Sequence-Cell MPMC 无锁队列
+│   ├── event_count.h             # EventCount 无锁等待/唤醒
+│   ├── time_wheel.h              # 单层级时间轮
+│   ├── cpu_relax.h               # 平台自旋提示
+│   ├── idle_mode.h               # 空闲模式枚举
+│   └── priority.h                # 优先级枚举
 ├── src/
 │   ├── task.cpp
-│   ├── work_stealing_queue.cpp  # Chase-Lev push/pop/steal 实现
-│   ├── mpmc_queue.cpp           # Vyukov enqueue/dequeue/dequeue_batch 实现
-│   ├── event_count.cpp          # 平台相关 futex/WaitOnAddress/CV 后端
-│   ├── worker_thread.cpp        # run_loop + 三级取任务 + EventCount 等待
+│   ├── work_stealing_queue.cpp
+│   ├── mpmc_queue.cpp
+│   ├── event_count.cpp
+│   ├── time_wheel.cpp
+│   ├── worker_thread.cpp
 │   └── thread_pool.cpp
-├── examples/
-│   └── main.cpp
-├── test/                        # M4+ 已有
+├── test/
 │   ├── task_test.cpp
 │   ├── mpmc_queue_test.cpp
-│   └── work_stealing_queue_test.cpp
-├── benchmark/                   # M6 添加
+│   ├── work_stealing_queue_test.cpp
+│   ├── event_count_test.cpp
+│   ├── time_wheel_test.cpp
+│   ├── thread_pool_test.cpp
+│   └── thread_pool_benchmark.cpp
+├── cmake/
+│   ├── bthread_poolConfig.cmake.in
+│   └── cmake_uninstall.cmake.in
 ├── docs/
 │   ├── system-design.md
-│   ├── milestones.md
-│   └── class-design.html
+│   └── milestones.md
+├── .github/workflows/ci.yml
+├── .clang-format / .clang-tidy / .pre-commit-config.yaml
+├── README.md
 └── CMakeLists.txt
 ```
 
@@ -1359,42 +1333,42 @@ thread_pool/
 ## 各里程碑检查清单汇总
 
 ### M1: 基础类型与队列
-- [ ] `include/task.h` + `src/task.cpp` 编译通过
-- [ ] `include/mpmc_queue.h`（有锁）编译通过
-- [ ] `include/work_stealing_queue.h`（有锁）编译通过
-- [ ] 单/多线程队列操作正确
+- [x] `include/task.h` + `src/task.cpp` 编译通过
+- [x] `include/mpmc_queue.h`（有锁）编译通过
+- [x] `include/work_stealing_queue.h`（有锁）编译通过
+- [x] 单/多线程队列操作正确
 
 ### M2: 任务提交与执行
-- [ ] `include/thread_pool.h` + `src/thread_pool.cpp` 编译通过
-- [ ] `include/worker_thread.h` + `src/worker_thread.cpp` 编译通过
-- [ ] `submit` 返回正确 future 值
-- [ ] 异常通过 future 正确传播
-- [ ] `shutdown()` / `shutdown_now()` 正常退出
+- [x] `include/thread_pool.h` + `src/thread_pool.cpp` 编译通过
+- [x] `include/worker_thread.h` + `src/worker_thread.cpp` 编译通过
+- [x] `submit` 返回正确 future 值
+- [x] 异常通过 future 正确传播
+- [x] `shutdown()` / `shutdown_now()` 正常退出
 
 ### M3: 工作窃取调度
-- [ ] 三级取任务逻辑正确
-- [ ] `steal_success_count > 0` 确认窃取发生
-- [ ] 三种空闲模式可切换
-- [ ] 多线程并发无死锁
+- [x] 三级取任务逻辑正确
+- [x] `steal_success_count > 0` 确认窃取发生
+- [x] 三种空闲模式可切换
+- [x] 多线程并发无死锁
 
 ### M4: 无锁队列
-- [ ] TSan 零告警
-- [ ] MPMC Vyukov sequence-cell enqueue/dequeue CAS 正确
-- [ ] SPSC Chase-Lev 镜像版 push/pop/steal 正确
-- [ ] 双端竞争（pop 回退）正确处理
+- [x] TSan 零告警
+- [x] MPMC Vyukov sequence-cell enqueue/dequeue CAS 正确
+- [x] SPSC Chase-Lev 镜像版 push/pop/steal 正确
+- [x] 双端竞争（pop 回退）正确处理
 - [ ] EventCount 三平台编译通过
-- [ ] 三种空闲模式（EventCount 版）行为正确
-- [ ] shutdown 正确唤醒所有等待线程
-- [ ] 性能 ≥ M3 的 3x
+- [x] 三种空闲模式（EventCount 版）行为正确
+- [x] shutdown 正确唤醒所有等待线程
+- [x] 性能 ≥ M3 的 3x
 
 ### M5: 高级调度
-- [ ] 三级优先级 + 饥饿保护
-- [ ] 延迟任务正确调度
-- [ ] 弹性扩缩容正确
-- [ ] TimeWheel 长期运行无 OOB
+- [x] 三级优先级 + 饥饿保护
+- [x] 延迟任务正确调度
+- [x] 弹性扩缩容正确
+- [x] TimeWheel 长期运行无 OOB
 
 ### M6: 极致性能
-- [ ] SBO 类型擦除正确
+- [x] SBO 类型擦除正确
 - [ ] CPU 亲和可配置
 - [ ] 单任务延迟 ≤ 0.3μs
 - [ ] 峰值吞吐 ≥ 300 万/s
