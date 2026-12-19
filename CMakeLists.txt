@@ -163,4 +163,9 @@ if(BUILD_TESTS)
     # ThreadPool 性能 benchmark（非测试，手动运行）
     add_executable(bench_thread_pool ${CMAKE_CURRENT_SOURCE_DIR}/test/thread_pool_benchmark.cpp)
     target_link_libraries(bench_thread_pool bthread_pool::bthread_pool Threads::Threads)
+
+    # 对比 benchmark：bthread_pool vs Boost.Asio thread_pool（Asio 头文件在 lib/boost 下）
+    add_executable(bench_compare_pools ${CMAKE_CURRENT_SOURCE_DIR}/test/compare_pools_benchmark.cpp)
+    target_link_libraries(bench_compare_pools bthread_pool::bthread_pool Threads::Threads)
+    target_include_directories(bench_compare_pools PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/lib)
 endif()

@@ -33,7 +33,10 @@ ctest --test-dir build --output-on-failure
 
 ```bash
 ./build/bench_thread_pool
+./build/bench_compare_pools   # 与 Boost.Asio thread_pool 对比（Asio 头文件裁剪后位于 lib/boost）
 ```
+
+对比测试结果与分析见 [docs/benchmark-report.md](docs/benchmark-report.md)。
 
 安装与卸载：
 
@@ -161,6 +164,7 @@ thread_pool/
 │   └── idle_mode.h           # IdleMode 枚举
 ├── src/                      # 对应实现
 ├── test/                     # Google Test 单元测试 + 性能基准
+├── lib/boost/                # 裁剪后的 Boost.Asio 头文件（仅 thread_pool/post 依赖，供对比基准使用）
 ├── cmake/                    # find_package / uninstall 模板
 ├── docs/                     # 架构设计文档与里程碑
 ├── .github/workflows/ci.yml  # CI 配置
