@@ -39,7 +39,7 @@ public:
     std::optional<Task> dequeue() noexcept;
 
     /// 批量出队（循环调用 dequeue，摊销 CAS 开销）
-    std::vector<Task> dequeue_batch(size_t max_count);
+    std::vector<Task> dequeue_batch(size_t max_count) noexcept;
 
     /// 近似判空（瞬时快照）
     bool empty() const noexcept;

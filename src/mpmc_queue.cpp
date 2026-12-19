@@ -106,7 +106,7 @@ std::optional<Task> MPMCQueue::dequeue() noexcept
 
 /// 批量出队：用一次 CAS 抢占 head_ 的一段区间，每 slot 等待生产者就绪后收集。
 /// 把 N 次 CAS 降为 1 次，大幅减少多消费者时 head_ 的争用。
-std::vector<Task> MPMCQueue::dequeue_batch(size_t max_count)
+std::vector<Task> MPMCQueue::dequeue_batch(size_t max_count) noexcept
 {
     if (max_count == 0)
         return {};
@@ -122,14 +122,15 @@ std::vector<Task> MPMCQueue::dequeue_batch(size_t max_count)
 
         size_t count = std::min(max_count, available);
 
+        // 先分配结果容器再抢占 head_：reserve 若抛 bad_alloc，head_ 尚未推进
+        std::vector<Task> batch;
+        batch.reserve(count);
+
         // 单次 CAS 抢占 [pos, pos+count)
         // 成功时 pos 不被修改（保持原 head 值），失败时 pos 更新为当前 head 并重试
         if (head_.compare_exchange_weak(pos, pos + count, std::memory_order_acq_rel,
                                         std::memory_order_relaxed))
         {
-            std::vector<Task> batch;
-            batch.reserve(count);
-
             for (size_t i = 0; i < count; ++i)
             {
                 size_t idx = pos + i;

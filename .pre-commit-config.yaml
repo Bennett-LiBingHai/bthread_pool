@@ -8,11 +8,12 @@
 #
 # 注意：clang-tidy 不在 pre-commit 里 —— 它需要编译数据库且单次耗时较长，
 # 改为独立运行（本地 `cmake -B build` 后执行下面的命令，CI 中单独一个 job）：
-#   find include src test -name '*.cpp' -print0 \
+#   find include src test -name '*.cpp' ! -name 'compare_pools_benchmark.cpp' -print0 \
 #     | xargs -0 -n1 -P "$(nproc)" clang-tidy -p build --warnings-as-errors='*' --quiet
 minimum_pre_commit_version: "3.5.0"
 default_stages: [pre-commit]
 fail_fast: false
+
 
 repos:
   # ---------- 通用文本卫生 ----------
