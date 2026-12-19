@@ -167,5 +167,6 @@ jobs:
 
       - name: Run clang-tidy
         run: |
-          find include src test -type f -name '*.cpp' -print0 \
+          # compare_pools_benchmark.cpp 依赖 Boost.Asio 头文件（CI 未安装，可选项已跳过构建）
+          find include src test -type f -name '*.cpp' ! -name 'compare_pools_benchmark.cpp' -print0 \
             | xargs -0 -n1 -P "$(nproc)" clang-tidy -p build --quiet --warnings-as-errors='*'
