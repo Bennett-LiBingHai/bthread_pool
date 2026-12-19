@@ -2,7 +2,7 @@
 
 **对比对象**：`bthread_pool` vs `Boost.Asio thread_pool`
 **基准程序**：`test/compare_pools_benchmark.cpp`（CMake 目标 `bench_compare_pools`）
-**Boost.Asio 版本**：Boost 1.83（裁剪后的纯头文件子集，位于 `lib/boost/`）
+**Boost.Asio 版本**：Boost 1.83（本地 `lib/boost` 头文件，不随仓库提交，纯头文件无需链接库）
 
 ---
 
@@ -142,10 +142,13 @@ bthread_pool 的无锁 MPMC 队列 + 批量提交维持 3.53 M/s（~5.3 倍）�
 ## 6. 复现方式
 
 ```bash
+sudo apt-get install -y libboost-dev   # 对比基准所需 Boost.Asio 头文件
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target bench_compare_pools --parallel
 ./build/bench_compare_pools
 ```
+
+也可将 Boost 头文件放到本地 `lib/boost/`（已 gitignore）代替系统安装；都没有时 CMake 会跳过 `bench_compare_pools` 目标，其余目标不受影响。
 
 ---
 

@@ -14,8 +14,6 @@ minimum_pre_commit_version: "3.5.0"
 default_stages: [pre-commit]
 fail_fast: false
 
-# 第三方 vendored 源码（裁剪后的 Boost.Asio 头文件）不做格式/文本卫生检查
-exclude: ^lib/
 
 repos:
   # ---------- 通用文本卫生 ----------

@@ -1,10 +1,10 @@
 /// 线程池性能对比基准：Boost.Asio thread_pool vs bthread_pool
-/// Boost.Asio 头文件已裁剪并随仓库放在 lib/boost 下（仅 thread_pool/post 所需的最小子集），
-/// 手动编译：
-///   g++ -O3 -std=c++20 -pthread -I include -I lib \
+/// 需要系统提供 Boost.Asio 头文件（Ubuntu: sudo apt-get install libboost-dev），
+/// 纯头文件无需链接库。CMake 检测到 Boost 时自动生成 bench_compare_pools 目标，
+/// 或手动编译：
+///   g++ -O3 -std=c++20 -pthread -I include -I <boost_include> \
 ///       test/compare_pools_benchmark.cpp build/libbthread_pool.a \
 ///       -o build/compare_pools_benchmark
-/// 或直接用 CMake 目标：./build/bench_compare_pools
 /// 运行：./build/bench_compare_pools
 
 #include "bthread_pool/thread_pool.h"
